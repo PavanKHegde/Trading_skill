@@ -10,6 +10,7 @@ from .engine import Engine
 from .intraday import IntradayEngine
 from .providers import ProviderError, get_provider
 from .server import HOST, serve
+from .shortterm import ShortTermEngine
 from .store import Store
 
 
@@ -24,6 +25,8 @@ def main() -> int:
     engine = Engine(provider, Store(home() / f"live_signals_{provider.name}.db", provider.name))
     if provider.intraday_off is None:
         IntradayEngine(engine, Store(home() / f"live_signals_{provider.name}_intraday.db", provider.name))
+    if not provider.demo:
+        ShortTermEngine(engine, Store(home() / f"live_signals_{provider.name}_short.db", provider.name))
     try:
         serve(engine, port)
     except OSError as e:

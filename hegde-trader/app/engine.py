@@ -52,6 +52,7 @@ class Engine:
     segment = "delivery"                         # which charges the max loss assumes
     hold_text = "Signal open, don't enter late."
     max_age = MAX_AGE
+    short = None                                 # a ShortTermEngine attaches itself here
 
     def __init__(self, provider: Provider, store: Store, clock=time.monotonic, interval: float | None = None):
         self.provider, self.store, self._clock = provider, store, clock
@@ -158,7 +159,7 @@ class Engine:
                 if due:
                     for s in due:
                         self._daily_tried[s] = self._clock()
-                    bars, errors = self.provider.daily(due)
+                    bars, errors = self._ask_daily(due)
                     self._daily_errors = {**{s: e for s, e in self._daily_errors.items() if s not in due}, **errors}
                     self._keep_daily(bars, now)
                 if five_due:
@@ -193,6 +194,9 @@ class Engine:
             except ValueError as e:
                 self._setup_error = str(e)
             return asked
+
+    def _ask_daily(self, symbols: list[str]) -> tuple[dict[str, list[dict]], dict[str, str]]:
+        return self.provider.daily(symbols)
 
     def _pause(self, now: dt.datetime) -> float:
         """Seconds to the next fetch: a minute, kept in step with FETCH_SECOND when intraday is on."""
@@ -733,6 +737,10 @@ class Engine:
         p = rules.plan(s["level"], s["atr"], day, load_config())
         return {**p, "signal_id": None, "ref_date": daily[-1]["date"], "ref_close": daily[-1]["close"]}
 
+    @staticmethod
+    def _target(price: float, risk: float) -> float:
+        return rules.r2(price + rules.TARGET_R * risk)
+
     def bought(self, symbol: str, price: float, qty: int, when: dt.datetime, signal_id: int | None = None,
                save: bool = False) -> dict:
         """Recalculate from my actual price. Nothing is stored unless `save` is true."""
@@ -758,7 +766,7 @@ class Engine:
             if not is_trading_day(when.date()) or not rules.in_session(when):
                 warnings.append("The market was closed at that time. Check the date and time.")
             out = {"symbol": symbol, "price": price, "qty": qty, "time": when, "stop": p["stop"],
-                   "target": rules.r2(price + rules.TARGET_R * risk) if risk > 0 else None,
+                   "target": self._target(price, risk) if risk > 0 else None,
                    "risk_per_share": max(risk, 0.0), "max_loss": loss if risk > 0 else None,
                    "exit_by": p["exit_by"], "exit_by_confirmed": bool(p["exit_by_confirmed"]),
                    "warnings": warnings, "saved": save}

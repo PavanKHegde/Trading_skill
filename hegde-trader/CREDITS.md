@@ -1,8 +1,11 @@
 # Credits
 
-india-trader-skills is a new, unified codebase. It reuses architecture, rules and, where noted,
-adapted code from the MIT-licensed projects below. Each is used under the MIT License; the
-copyright notices are reproduced as that license requires.
+Hegde Trader is built on [india-trader-skills](https://github.com/jeeva-dev06/india-trader-skills), an MIT-licensed
+project that provides the agent skills and the shared library. Its copyright notice stays in [LICENSE](LICENSE). The Live
+Signals screen in `app/` was added in this repository.
+
+india-trader-skills in turn reuses architecture, rules and, where noted, adapted code from the MIT-licensed projects
+below. Each is used under the MIT License; the copyright notices are reproduced as that license requires.
 
 | project | what this repo takes from it | how |
 | --- | --- | --- |
@@ -19,6 +22,7 @@ framework.
 
 ## Copyright notices
 
+- Copyright (c) 2026 india-trader-skills contributors, MIT License.
 - Copyright (c) 2026 Jake Schincariol (trader-skill, day-trader-skill), MIT License.
 - Copyright (c) 2026 Shubham Kumar (Indian trading skills pack), MIT License.
 - Copyright (c) 2026 Bhala Srinivash (nse-trading-skills), MIT License.

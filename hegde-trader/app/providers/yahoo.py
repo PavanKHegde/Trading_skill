@@ -16,6 +16,7 @@ from . import Provider, ProviderError, RateLimited
 
 HISTORY_DAYS = 55        # Yahoo keeps about 60 calendar days of 5-minute candles
 THREADS = 8
+REPORTS = 40             # past and coming quarters: about 9 years
 QUOTE_AGE = 120          # seconds; an older quote says nothing about the gap now
 
 
@@ -83,13 +84,26 @@ def _ticker(symbol: str):
     return yfinance.Ticker(sym.to_yahoo(symbol))
 
 
+def _news(name: str) -> list[dict]:
+    import yfinance
+    return yfinance.Search(name, news_count=12, max_results=1).news
+
+
+def _known(value) -> float | None:
+    """Yahoo marks missing figures as None, NaN, infinity or text."""
+    try:
+        return float(value) if math.isfinite(float(value)) else None
+    except (TypeError, ValueError):
+        return None
+
+
 class YahooProvider(Provider):
     name = "yahoo"
     label = "Yahoo Finance (unofficial, can be delayed)"
     intraday_off = None                    # checked live 31 Dec 2026: 1-minute prices were seconds old
 
-    def __init__(self, download=None, ticker=_ticker):
-        self._download_fn, self._ticker = download, ticker
+    def __init__(self, download=None, ticker=_ticker, news=_news):
+        self._download_fn, self._ticker, self._news = download, ticker, news
         self._lock = threading.Lock()          # the log catcher and yfinance's cache are not shared
 
     def now(self) -> dt.datetime:
@@ -139,8 +153,8 @@ class YahooProvider(Provider):
             raise RateLimited("Yahoo is limiting requests (error 429).")
         return good, errors
 
-    def daily(self, symbols):
-        rows, errors = self._batch(symbols, period="2y", interval="1d")
+    def daily(self, symbols, years=2):
+        rows, errors = self._batch(symbols, period=f"{years}y", interval="1d")
         return {s: [{"date": r[0].date(), **_candle(r)} for r in rs] for s, rs in rows.items()}, errors
 
     def five_minute(self, symbols, days=5):
@@ -178,6 +192,54 @@ class YahooProvider(Provider):
         with ThreadPoolExecutor(4) as pool:
             found = list(pool.map(one, symbols))
         return {s: d for s, d, _ in found if d}, {s: e for s, _, e in found if e}
+
+    def earnings(self, symbols):
+        def one(symbol):
+            try:
+                frame = self._about(symbol, lambda t: t.get_earnings_dates(limit=REPORTS))
+            except RateLimited:
+                raise
+            except ProviderError as e:
+                return symbol, None, str(e)
+            rows = {} if frame is None else {
+                t.tz_convert(IST).date(): (_known(r["EPS Estimate"]), _known(r["Reported EPS"]))
+                for t, r in frame.iterrows()}
+            out = [{"date": d, "estimate": e, "reported": r} for d, (e, r) in sorted(rows.items())]
+            return symbol, out, None if out else "Yahoo has no results for this company"
+
+        with ThreadPoolExecutor(6) as pool:
+            found = list(pool.map(one, symbols))
+        return {s: rows for s, rows, _ in found if rows}, {s: e for s, _, e in found if e}
+
+    def company(self, symbol, name):
+        def read(t):
+            info, trend, changes, sales = t.info or {}, t.eps_trend, t.eps_revisions, t.revenue_estimate
+            cell = lambda frame, row, col: _known(frame.loc[row, col]) if row in getattr(frame, "index", ()) and \
+                col in frame.columns else None
+            get = lambda key: _known(info.get(key))
+            goes_ex, debt = get("exDividendDate"), get("debtToEquity")
+            return {
+                "sales_growth": get("revenueGrowth"), "margin": get("profitMargins"), "roe": get("returnOnEquity"),
+                "debt": None if debt is None else debt / 100, "cash": get("operatingCashflow"),
+                "pe": get("trailingPE"), "forward_pe": get("forwardPE"), "insiders": get("heldPercentInsiders"),
+                "institutions": get("heldPercentInstitutions"), "target": get("targetMeanPrice"),
+                "analysts": get("numberOfAnalystOpinions"),
+                "ex_dividend": None if goes_ex is None else dt.datetime.fromtimestamp(goes_ex, dt.timezone.utc).date(),
+                "year_eps": cell(trend, "0y", "current"), "year_eps_before": cell(trend, "0y", "90daysAgo"),
+                "next_eps": cell(trend, "+1y", "current"), "raised": cell(changes, "0y", "upLast30days"),
+                "cut": cell(changes, "0y", "downLast30days"), "sales_next": cell(sales, "+1y", "growth")}
+
+        return {**self._about(symbol, read), "calls": self._about(symbol, lambda t: self._search(name, t.ticker))}
+
+    def _search(self, name: str, ticker: str) -> list[dict]:
+        """Yahoo's news that it links to this company; mostly summaries of results calls."""
+        out, own = [], {ticker, ticker.replace(".NS", ".BO")}
+        for n in self._news(name):
+            if own & set(n.get("relatedTickers") or []):
+                out.append({"title": str(n.get("title", "")), "link": str(n.get("link", "")),
+                            "source": str(n.get("publisher", "Yahoo")),
+                            "time": dt.datetime.fromtimestamp(n["providerPublishTime"], IST)})
+        return out
 
     def quote(self, symbol):
         info = self._about(symbol, lambda t: t.info) or {}

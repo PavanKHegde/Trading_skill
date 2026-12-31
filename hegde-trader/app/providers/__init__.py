@@ -30,7 +30,7 @@ class Provider(abc.ABC):
         """Current time in IST. Only the demo provider has a clock of its own."""
 
     @abc.abstractmethod
-    def daily(self, symbols: list[str]) -> tuple[dict[str, list[dict]], dict[str, str]]:
+    def daily(self, symbols: list[str], years: int = 2) -> tuple[dict[str, list[dict]], dict[str, str]]:
         """({symbol: daily candles, oldest first}, {symbol: error}) as one batch."""
 
     @abc.abstractmethod
@@ -44,6 +44,15 @@ class Provider(abc.ABC):
     def results_dates(self, symbols: list[str]) -> tuple[dict[str, list[dt.date]], dict[str, str]]:
         """({symbol: recent and coming results dates in India}, {symbol: error}). Only for intraday."""
         raise ProviderError(f"{self.label} has no results dates")
+
+    def earnings(self, symbols: list[str]) -> tuple[dict[str, list[dict]], dict[str, str]]:
+        """({symbol: [{"date", "estimate", "reported"}] of profit per share, oldest first}, {symbol: error}).
+        Only for short term. A report that is not out yet has "reported": None."""
+        raise ProviderError(f"{self.label} has no company results")
+
+    def company(self, symbol: str, name: str) -> dict:
+        """Growth, debt, forecasts and results-call summaries of one company; None for what is not known."""
+        raise ProviderError(f"{self.label} has no company figures")
 
     def quote(self, symbol: str) -> dict | None:
         """{"bid", "ask"} now, or None when either is missing. Only for intraday."""

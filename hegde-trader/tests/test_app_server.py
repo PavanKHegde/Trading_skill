@@ -5,7 +5,7 @@ import threading
 import pytest
 
 from app.server import make_server
-from tests.app_helpers import DayRig, Rig, at, candle
+from tests.app_helpers import DayRig, Rig, ShortRig, at, candle
 from tests.test_app_intraday import MORNING, NEXT
 
 
@@ -21,6 +21,11 @@ def day_site():
     rig = DayRig()
     rig.provider.five["TCS"] = [*MORNING, NEXT]
     yield from _serve(rig.to(at("09:40")))
+
+
+@pytest.fixture
+def short_site():
+    yield from _serve(ShortRig().price(at("09:35")))
 
 
 def _serve(rig):
@@ -73,6 +78,31 @@ def test_intraday_buttons_use_their_own_book(day_site):
     assert day_site("POST", "/api/sold", sale)[0] == 400                      # swing has no such trade
     assert day_site("POST", "/api/sold", {**sale, "mode": "intraday"})[0] == 200
     assert day_site("GET", "/api/chart?symbol=TCS&mode=intraday")[1]["five_minute"]
+
+
+def test_short_term_buttons_use_their_own_book(short_site):
+    assert 'data-tab="short"' in short_site("GET", "/")[1]
+    row = short_site("GET", "/api/state")[1]["short"]["rows"][0]
+    assert row["action"] == "BUY SIGNAL" and row["symbol"] == "AAA"
+    buy = {"mode": "short", "symbol": "AAA", "signal_id": row["signal_id"], "price": 1001, "qty": 6,
+           "time": "2026-12-10T09:35", "save": True}
+    assert short_site("POST", "/api/bought", buy)[1]["result"]["stop"] == row["stop"]
+    state = short_site("GET", "/api/state")[1]
+    assert len(state["short"]["trades"]["open"]) == 1 and state["trades"]["open"] == []
+    sale = {"trade_id": 1, "price": 1010, "time": "2026-12-10T09:35"}
+    assert short_site("POST", "/api/sold", sale)[0] == 400                    # swing has no such trade
+    assert short_site("POST", "/api/sold", {**sale, "mode": "short"})[0] == 200
+    assert short_site("GET", "/api/chart?symbol=AAA&mode=short")[1]["daily"]
+    company = short_site("GET", "/api/company?symbol=AAA")[1]
+    assert company["checks"][0]["name"] == "Profit growth" and company["results"][0]["date"] == "2026-10-20"
+    assert short_site("GET", "/api/company?symbol=TCS")[0] == 400
+
+
+def test_short_term_says_why_when_it_is_off(site):
+    short = site("GET", "/api/state")[1]["short"]
+    assert short["enabled"] is False and "real prices only" in short["reason"]
+    assert site("POST", "/api/skipped", {"mode": "short", "signal_id": 1})[0] == 400
+    assert site("GET", "/api/company?symbol=TCS")[0] == 400
 
 
 def test_intraday_mode_is_refused_when_off(site):

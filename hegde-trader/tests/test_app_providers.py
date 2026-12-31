@@ -91,6 +91,45 @@ def test_yahoo_results_dates_are_indian_dates():
     assert dates == {"TCS": [dt.date(2026, 10, 8), dt.date(2027, 1, 9)]} and "no table" in errors["BAD"]
 
 
+class CompanyTicker:
+    """The parts of a yfinance ticker the Short term screen reads, with numbers of the types Yahoo's tables hold."""
+
+    def __init__(self, symbol):
+        self.ticker, self.symbol = f"{symbol}.NS", symbol
+
+    def get_earnings_dates(self, limit):
+        if self.symbol != "TCS":
+            return FakeTicker(self.symbol).get_earnings_dates(limit) if self.symbol == "BAD" else None
+        return pd.DataFrame({"EPS Estimate": [37.0, 35.0], "Reported EPS": [float("nan"), 36.5]},
+                            index=pd.DatetimeIndex(["2027-01-08 20:00", "2026-10-08 06:00"], tz="America/New_York"))
+
+    info = {"revenueGrowth": 0.05, "debtToEquity": 12.0, "operatingCashflow": 5 * 10**11, "trailingPE": "Infinity",
+            "targetMeanPrice": 2900, "exDividendDate": 1798675200}
+    eps_trend = pd.DataFrame({"current": [150.0, 165.0], "90daysAgo": [148.0, float("nan")]}, index=["0y", "+1y"])
+    eps_revisions = pd.DataFrame({"upLast30days": [4], "downLast30days": [1]}, index=["0y"])
+    revenue_estimate = None
+
+
+def test_yahoo_results_keep_estimates_and_reported_profit_apart():
+    found, errors = YahooProvider(ticker=CompanyTicker).earnings(["TCS", "BAD", "JIOFIN"])
+    assert found == {"TCS": [{"date": dt.date(2026, 10, 8), "estimate": 35.0, "reported": 36.5},
+                             {"date": dt.date(2027, 1, 9), "estimate": 37.0, "reported": None}]}
+    assert "no table" in errors["BAD"] and "no results" in errors["JIOFIN"]
+
+
+def test_yahoo_company_figures_and_its_own_news_only():
+    def news(name):
+        entry = {"title": "Q2 Earnings Call Highlights", "link": "https://finance.yahoo.com/news/a.html",
+                 "publisher": "GuruFocus.com", "providerPublishTime": 1792000000}
+        return [{**entry, "relatedTickers": ["TCS.BO"]}, {**entry, "relatedTickers": ["INFY.NS"]}, entry]
+
+    out = YahooProvider(ticker=CompanyTicker, news=news).company("TCS", "Tata Consultancy Services")
+    assert (out["sales_growth"], out["debt"], out["cash"], out["target"]) == (0.05, 0.12, 5e11, 2900.0)
+    assert (out["year_eps"], out["year_eps_before"], out["next_eps"]) == (150.0, 148.0, 165.0)
+    assert (out["raised"], out["cut"], out["sales_next"], out["pe"], out["roe"]) == (4.0, 1.0, None, None, None)
+    assert out["ex_dividend"] == dt.date(2026, 12, 31) and [c["source"] for c in out["calls"]] == ["GuruFocus.com"]
+
+
 def test_yahoo_quote_must_be_complete_and_fresh():
     yahoo = YahooProvider(ticker=FakeTicker)
     assert yahoo.quote("TCS") == {"bid": 2506.8, "ask": 2507.4}
@@ -149,6 +188,18 @@ def test_yahoo_error_429_is_recognised(how):
 
     with pytest.raises(RateLimited):
         YahooProvider(download).daily(["TCS"])
+
+
+def test_yahoo_daily_history_can_go_back_further():
+    seen = []
+
+    def download(tickers, **kw):
+        seen.append(kw["period"])
+        return frame({"TCS.NS": [[100, 102, 99, 101, 95, 10]]}, pd.DatetimeIndex(["2026-12-09"]))
+
+    YahooProvider(download).daily(["TCS"])
+    YahooProvider(download).daily(["TCS"], years=6)
+    assert seen == ["2y", "6y"]
 
 
 def test_yahoo_total_failure_is_an_error():

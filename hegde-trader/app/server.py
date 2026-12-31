@@ -22,6 +22,7 @@ FILES = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascrip
 CSP = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; " \
       "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 MAX_BODY = 20_000
+SHORT_OFF = {"enabled": False, "reason": "Short term works with real prices only. Start the app with DATA_PROVIDER=yahoo."}
 
 
 def _json(value):
@@ -71,12 +72,14 @@ def _bought(engine: Engine, body: dict):
 
 
 def _book(engine: Engine, mode) -> Engine:
-    """Swing and intraday have the same buttons but separate signals and trades."""
+    """Swing, intraday and short term have the same buttons but separate signals and trades."""
     if mode in (None, "", "swing"):
         return engine
     if mode == "intraday" and engine.intraday:
         return engine.intraday
-    raise UserError("Intraday is off")
+    if mode == "short" and engine.short:
+        return engine.short
+    raise UserError(f"{'Short term' if mode == 'short' else 'Intraday'} is off")
 
 
 ACTIONS = {
@@ -143,7 +146,10 @@ class Handler(BaseHTTPRequestHandler):
             name, kind = FILES[url.path]
             return self._send(200, (STATIC / name).read_bytes(), kind)
         if url.path == "/api/state":
-            return self._reply(200, self.engine.state())
+            short = self.engine.short
+            return self._reply(200, {**self.engine.state(), "short": short.view() if short else SHORT_OFF})
+        if url.path == "/api/company":
+            return self._reply(200, _book(self.engine, "short").company(parse_qs(url.query).get("symbol", [""])[0]))
         if url.path == "/api/chart":
             return self._reply(200, self._chart(parse_qs(url.query)))
         self._reply(404, {"error": "Not found"})
@@ -188,7 +194,8 @@ def make_server(engine: Engine, port: int) -> ThreadingHTTPServer:
 
 def serve(engine: Engine, port: int) -> None:
     server, stop = make_server(engine, port), threading.Event()
-    threading.Thread(target=poll, args=(engine, stop), daemon=True).start()
+    for each in filter(None, (engine, engine.short)):        # side by side, so neither waits for the other
+        threading.Thread(target=poll, args=(each, stop), daemon=True).start()
     print(f"Live Signals: http://{HOST}:{server.server_address[1]}  (prices: {engine.provider.label})")
     print("Press Ctrl+C to stop.")
     try:

@@ -1,7 +1,7 @@
 'use strict';
 {
 const $ = (id) => document.getElementById(id);
-let state = null, lastGood = 0, openSymbol = null, openMode = 'swing', chartKind = 'daily', chartData = null, timer = null;
+let state = null, lastGood = 0, openSymbol = null, openMode = 'swing', chartKind = 'daily', chartData = null, company = null, timer = null;
 
 /* ---------------------------------------------------------------- small helpers */
 // Everything reaches the page as text nodes, never as markup.
@@ -30,8 +30,9 @@ const today = () => state.now.slice(0, 10);
 const when = (iso) => (iso.slice(0, 10) === today() ? hm(iso) : `${day(iso)}, ${hm(iso)}`);
 const exitBy = (x) => (x.exit_by ? dayYear(x.exit_by) + (x.exit_by_confirmed ? '' : ' (unconfirmed)') : '');
 const exitByMode = (x, mode) => (mode !== 'intraday' ? exitBy(x) : !x.exit_by ? '' : x.exit_by === today() ? '15:05 today' : `15:05, ${day(x.exit_by)}`);
-// Swing and intraday have the same rows and buttons but separate signals and trades.
-const book = (mode) => (mode === 'intraday' ? state.intraday : state);
+// Swing, intraday and short term have the same rows and buttons but separate signals and trades.
+const book = (mode) => (mode === 'swing' ? state : state[mode]);
+const others = () => ['intraday', 'short'].filter((mode) => state[mode].enabled);
 function ago(min) {
   if (min < 60) return `${min} min old`;
   if (min < 1440) return `${Math.floor(min / 60)} h ${min % 60} min old`;
@@ -93,7 +94,34 @@ function rowsTable(rows, mode = 'swing') {
   ], rows, { click: (r) => openStock(r.symbol, false, mode) });
 }
 
-const practice = (r, mode) => (mode === 'intraday' && r.action === 'BUY SIGNAL' ? h('span', { class: 'tag PRACTICE' }, 'PRACTICE') : null);
+const practice = (r, mode) => (mode !== 'swing' && r.action === 'BUY SIGNAL' ? h('span', { class: 'tag PRACTICE' }, 'PRACTICE') : null);
+
+const percent = (v) => (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v) + '%';
+const share = (v) => percent(Math.round(v * 100));
+const why = (r) => (r.rank ? [`Number ${r.rank} of ${state.short.stocks}`, sub(`Price ${percent(r.gain6)} in 6 months, ${percent(r.gain12)} in 12`)] : '');
+const profitCell = (r) => (r.growth === null || r.growth === undefined ? 'Not known' : [`${share(r.growth)} on a year ago`, sub(r.beat !== null && `${share(r.beat)} against the estimate`)]);
+const checkCell = (r) => [`${r.checks.good} good`, sub(r.checks.look && `${r.checks.look} to look at`, 'bad'), sub(r.checks.unknown && `${r.checks.unknown} not known`)];
+function shortTable(rows) {
+  const open = (r, sell = false) => openStock(r.symbol, sell, 'short'), guess = (r) => sub(r.estimate && 'estimate');
+  return table([
+    ['Action', (r) => [tag(r.action), practice(r, 'short'), sub(r.reason),
+      r.card && h('button', { type: 'button', class: 'small', onclick: () => open(r) }, 'Trade card'),
+      r.trade_id && h('button', { type: 'button', class: 'small', onclick: () => open(r, true) }, 'I sold')], 'act'],
+    ['Stock', (r) => [h('button', { type: 'button', class: 'link', onclick: () => open(r) }, r.symbol), sub(r.name), sub(r.industry), sub(r.error, 'bad')]],
+    ['Price', (r) => (r.price ? [inr(r.price.value), sub(priceAge(r.price)), sub(r.price.label)] : 'No price')],
+    ['Rank', why],
+    ['Last profit', profitCell],
+    ['Company check', checkCell],
+    ['Entry', (r) => (!r.entry_time ? '' : [inr(r.entry), sub(`${r.trade_id ? 'Bought' : 'Signal'} ${when(r.entry_time)}`)])],
+    ['Stop-loss', (r) => [inr(r.stop), guess(r)]],
+    ['Target', (r) => [r.trade_id && r.target === null ? 'None' : inr(r.target), guess(r)]],
+    ['Exit by', exitBy],
+    ['Exit time and reason', (r) => (r.exit_time ? [`${when(r.exit_time)} at ${inr(r.exit_price)}`, sub(r.exit_reason)] : '')],
+    ['Qty', (r) => [r.qty === null ? '' : String(r.qty), sub(r.cost && `about ${inr(r.cost, 0)}`)]],
+    ['Max loss', (r) => lossCell(r.max_loss)],
+    ['Next results', (r) => (r.results ? day(r.results) : '')],
+  ], rows, { click: (r) => open(r) });
+}
 
 const stopButton = (r) => h('button', { type: 'button', class: 'small', onclick: () => post('/api/stop-placed', { mode: 'intraday', trade_id: r.trade_id }).then(load, (e) => alert(e.message)) }, 'Stop-loss placed');
 const MARKS = { true: ['✓', 'OK'], false: ['✕', 'Not OK'], null: ['?', 'Not known'] };
@@ -139,11 +167,11 @@ function removeTrade(t, mode) {
   post('/api/remove-trade', { mode, trade_id: t.id }).then(load, (e) => alert(e.message));
 }
 function drawTrades(t, box, mode) {
-  const intraday = mode === 'intraday';
+  const intraday = mode === 'intraday', short = mode === 'short';
   const remove = ['', (r) => h('button', { type: 'button', class: 'small', onclick: () => removeTrade(r, mode) }, 'Remove')];
   const bought = ['Bought', (r) => [`${r.qty} at ${inr(r.buy_price)}`, sub(`${day(r.buy_time)}, ${hm(r.buy_time)}`)]];
   box.replaceChildren(
-    h('h2', null, intraday ? 'My intraday trades' : 'My trades'),
+    h('h2', null, intraday ? 'My intraday trades' : short ? 'My short-term trades' : 'My trades'),
     h('p', { class: 'quiet' }, 'Only trades you recorded with “I bought”. Charges are estimated from Groww’s rates.'),
     summaryStats(t.summary, 'Closed trades'),
     h('h3', null, 'Open positions'),
@@ -165,16 +193,16 @@ function drawTrades(t, box, mode) {
 }
 
 function drawRecord(rec, box, mode) {
-  const intraday = mode === 'intraday';
+  const intraday = mode === 'intraday', short = mode === 'short';
   const names = { OPEN: 'Open', CLOSED: 'Closed', VOID: 'Cancelled' };
   box.replaceChildren(
-    h('h2', null, intraday ? 'Intraday app record' : 'App record'),
+    h('h2', null, intraday ? 'Intraday app record' : short ? 'Short-term app record' : 'App record'),
     h('p', { class: 'quiet' }, 'Every signal the app saved, as if each was bought at its entry price. This is separate from your own trades.'),
     summaryStats(rec.summary, 'Closed signals'),
     rec.signals.length ? table([
       ['Stock', (r) => [h('strong', null, r.symbol), sub(r.skipped ? 'You skipped it' : '')]],
       ['Status', (r) => names[r.status]],
-      [intraday ? 'Broke out' : 'Crossed', (r) => [`${day(r.entry_time)}, ${hm(r.entry_time)}`, sub(`Detected ${day(r.detected_at)}, ${hm(r.detected_at)}`)]],
+      [intraday ? 'Broke out' : short ? 'Signal' : 'Crossed', (r) => [`${day(r.entry_time)}, ${hm(r.entry_time)}`, sub(`Detected ${day(r.detected_at)}, ${hm(r.detected_at)}`)]],
       ['Entry', (r) => inr(r.entry)], ['Stop-loss', (r) => inr(r.stop)], ['Target', (r) => inr(r.target)], ['Qty', (r) => String(r.qty)],
       ['Exit', (r) => (r.exit_price === null ? sub(r.exit_reason) || '' : [`${inr(r.exit_price)}, ${day(r.exit_time)}, ${hm(r.exit_time)}`, sub(r.exit_reason)])],
       ['Result', (r) => resultCell(r.result)],
@@ -198,6 +226,26 @@ function drawIntraday(s, loading) {
   drawTrades(s.trades, $('i-trades'), 'intraday'); drawRecord(s.record, $('i-record'), 'intraday');
 }
 
+function drawShort(s) {
+  $('s-off').hidden = s.enabled;
+  $('s-on').hidden = !s.enabled;
+  if (!s.enabled) return $('s-off').replaceChildren(s.reason);
+  const p = s.replay, years = p && Math.max(1, Math.round((Date.parse(p.to) - Date.parse(p.from)) / 31557600e3));
+  $('s-practice').replaceChildren(h('strong', null, 'Practice only. '), 'Follow these signals on paper before you use real money. ' + (p && p.trades
+    ? `Over the last ${years} year${years === 1 ? '' : 's'}, the same rules made ${p.trades} trades, won ${Math.round(100 * p.wins / p.trades)}% and ${p.net < 0 ? 'lost' : 'made'} ${inr(Math.abs(p.net), 0)} after charges, ${Math.abs(100 * p.net / s.capital).toFixed(0)}% of ${inr(s.capital, 0)}. At one point they were down ${inr(p.worst_fall, 0)} from their best. The NIFTY 50 ${p.index_pct < 0 ? 'fell' : 'rose'} ${Math.abs(Math.round(p.index_pct))}% in that time.` : ''));
+  $('s-error').hidden = !s.error && !s.company_error;
+  $('s-error').textContent = s.error ? `Short-term prices are not updating. ${s.error}` : s.company_error ? `Some company data could not be updated, so older data may be shown. ${s.company_error}` : '';
+  $('s-market').className = s.ready && !s.index_up ? 'warning' : '';
+  $('s-market').textContent = s.loading ? '' : !s.ready ? `Waiting for the latest ${s.waiting === 'results' ? 'company results' : 'closing prices'}. The list of stocks appears once they arrive.`
+    : s.index_up ? `Market check: the NIFTY 50 is above its 200-day average, so new buys are allowed. List for ${dayYear(s.day)}.`
+      : 'No new buys now: the NIFTY 50 is below its 200-day average. Keep following the stocks you already own.';
+  $('s-list').textContent = `Stocks: the NIFTY 100 as listed on ${dayYear(s.list_date)}. NSE changes the list at the end of March and September.` +
+    (s.missing.length ? ` No prices for ${s.missing.join(', ')}, so they are left out today.` : '') + ' The tested past uses this same list, which makes it look better than it was: companies that did badly and dropped out are missing.';
+  $('s-rows').replaceChildren(s.loading ? h('p', null, 'Reading six years of prices and results for 100 stocks. This takes about a minute the first time.') : s.rows.length ? shortTable(s.rows) : '');
+  $('s-rows').classList.remove('off');
+  drawTrades(s.trades, $('s-trades'), 'short'); drawRecord(s.record, $('s-record'), 'short');
+}
+
 const PHASES = { open: 'Market open', pre_open_order_entry: 'Opens at 09:15', pre_open_matching: 'Opens at 09:15',
   closed_weekend: 'Market closed: weekend' };
 function draw() {
@@ -212,7 +260,7 @@ function draw() {
     const open = new Set(b.trades.open.filter((t) => t.alert_reason || t.paused).map((t) => t.symbol));
     return b.alerts.filter((a) => a.kind !== 'BUY' && open.delete(a.symbol)).map((a) => ({ ...a, title: name + a.title }));
   };
-  const recent = [...(s.intraday.enabled ? mustSell(s.intraday, 'Intraday: ') : []), ...mustSell(s, '')];
+  const recent = [...others().flatMap((mode) => mustSell(s[mode], mode === 'intraday' ? 'Intraday: ' : 'Short term: ')), ...mustSell(s, '')];
   $('recent').hidden = !recent.length;
   $('recent').replaceChildren(...recent.map((a) => h('p', { class: a.kind.toLowerCase() }, h('strong', null, `${a.title}. `), `${a.body} (Detected ${when(a.created)})`)));
   $('rows').replaceChildren(s.loading ? h('p', null, 'Getting the first prices…') : rowsTable(s.rows));
@@ -222,7 +270,8 @@ function draw() {
   if (document.activeElement !== $('watch-text') && !$('watch').open) $('watch-text').value = s.watchlist.join(', ');
   drawPlan(s.plan); drawTrades(s.trades, $('trades'), 'swing'); drawRecord(s.record, $('record'), 'swing');
   drawIntraday(s.intraday, s.loading);
-  const all = [...s.rows, ...(s.intraday.rows || [])];
+  drawShort(s.short);
+  const all = [...s.rows, ...others().flatMap((mode) => s[mode].rows)];
   const sells = all.filter((r) => r.action === 'SELL IN GROWW').length, buys = all.filter((r) => r.action === 'BUY SIGNAL').length;
   document.title = sells ? `(${sells}) Sell in Groww` : buys ? `(${buys}) Buy signal` : 'Live signals';
   if (openSymbol) drawStock();
@@ -233,6 +282,7 @@ function draw() {
 function notify() {
   notifyBook('swing', state.provider.name, state.provider.demo ? 'DEMO: ' : '', 15);
   if (state.intraday.enabled) notifyBook('intraday', state.provider.name + '-intraday', 'Intraday practice: ', 5);
+  if (state.short.enabled) notifyBook('short', state.provider.name + '-short', 'Short term practice: ', 60);
 }
 function notifyBook(mode, name, prefix, buyMinutes) {
   const alerts = book(mode).alerts, key = 'last-alert-' + name, ids = alerts.map((a) => a.id), top = Math.max(0, ...ids);
@@ -267,8 +317,11 @@ function openStock(symbol, sell = false, mode = 'swing') {
   if (openMode !== mode) pickChart(mode === 'intraday' ? 'five_minute' : 'daily');
   openSymbol = symbol; openMode = mode;
   $('stock-form').replaceChildren();
+  $('stock-company').replaceChildren(); $('stock-more').replaceChildren(); company = null;
   drawStock();
   if (!$('stock').open) $('stock').showModal();
+  $('stock').scrollTop = 0;
+  if (mode === 'short') loadCompany();
   if (sell && row().trade_id) sellForm();
 }
 $('stock').addEventListener('close', () => { openSymbol = null; $('stock-form').replaceChildren(); });
@@ -278,7 +331,15 @@ const field = (label, value, note) => h('div', null, h('dt', null, label), h('dd
 const PLACE_STOP = 'Check the live price in Groww. Place the stop-loss in Groww right after you buy.';
 const stopOrder = (o) => `Trigger ${inr(o.trigger)}, limit ${inr(o.limit)}`;
 const PLACE_INTRADAY = `Choose Intraday in Groww. ${PLACE_STOP} Do not move it lower later. If the price falls past the limit without selling, sell at the market price. Sell by 15:05 even if neither the stop-loss nor the target is reached.`;
+const PLACE_SHORT = 'Choose Delivery in Groww and check the live price. Right after you buy, place a GTT sell order for the stop-loss. Do not move it lower later. Sell on the exit date even if neither the stop-loss nor the target is reached.';
+function shortText(r) {
+  const c = r.card;
+  return [`SHORT TERM PRACTICE: ${r.symbol}, ${r.name} (${r.action})`, `Highest price to pay: ${inr(c.max_price)}`, `Quantity: ${c.qty} (about ${inr(r.cost, 0)})`,
+    `Stop-loss GTT: ${stopOrder(r.stop_order)}`, `Target: ${inr(c.target)}`, `Max loss: ${inr(c.max_loss.total)} including charges`, `Exit by: ${exitBy(c)}`,
+    r.results && `Company results: ${dayYear(r.results)}`, PLACE_SHORT].filter(Boolean).join('\n');
+}
 function cardText(r) {
+  if (openMode === 'short') return shortText(r);
   const c = r.card, intraday = openMode === 'intraday';
   return [`${state.provider.demo ? 'DEMO DATA: ' : ''}${intraday ? 'INTRADAY PRACTICE: ' : ''}${r.symbol} (${r.action})`, `${intraday ? 'Entry' : 'Buy level'}: ${inr(c.buy_level)}`, `Highest price to pay: ${inr(c.max_price)}`,
     `Stop-loss: ${inr(c.stop)}`, intraday && `Stop-loss order: ${stopOrder(r.stop_order)}`, `Target: ${inr(c.target)}`, `Quantity: ${c.qty}`, `Max loss: ${inr(c.max_loss.total)} including charges`,
@@ -287,8 +348,8 @@ function cardText(r) {
 function drawStock() {
   const r = row();
   if (!r) return $('stock').close();
-  const intraday = openMode === 'intraday';
-  $('stock-name').textContent = r.symbol + (intraday ? ' (intraday)' : '');
+  const intraday = openMode === 'intraday', short = openMode === 'short';
+  $('stock-name').textContent = r.symbol + (intraday ? ' (intraday)' : short ? ` (${r.name})` : '');
   $('stock-price').textContent = r.price ? `${inr(r.price.value)}. ${priceAge(r.price)}. ${r.price.label}` : 'No price';
   const c = r.card, copy = h('button', { type: 'button', onclick: () => navigator.clipboard.writeText(cardText(r)).then(() => { copy.textContent = 'Copied'; }, () => { copy.textContent = 'Could not copy'; }) }, 'Copy');
   const actions = h('div', { class: 'buttons' },
@@ -300,16 +361,48 @@ function drawStock() {
   $('stock-action').replaceChildren(h('p', null, tag(r.action), practice(r, openMode), ' ', r.reason));
   $('stock-card').replaceChildren(h('div', { class: 'card' },
     h('strong', null, c ? 'Trade card' : 'Levels'),
-    c ? h('dl', null, field('Stock', r.symbol), intraday ? field('Product in Groww', 'Intraday') : '', field(intraday ? 'Entry' : 'Buy level', inr(c.buy_level)), field('Highest price to pay', inr(c.max_price)), field('Stop-loss', inr(c.stop), intraday && `order limit ${inr(r.stop_order.limit)}`),
-      field('Target', inr(c.target)), field('Quantity', String(c.qty)), field('Max loss', inr(c.max_loss.total), `incl. ${inr(c.max_loss.charges)} charges`),
+    c ? h('dl', null, field('Stock', r.symbol), intraday || short ? field('Product in Groww', intraday ? 'Intraday' : 'Delivery') : '', field(intraday || short ? 'Entry' : 'Buy level', inr(c.buy_level)), field('Highest price to pay', inr(c.max_price)), field('Stop-loss', inr(c.stop), (intraday || short) && `${short ? 'GTT' : 'order'} limit ${inr(r.stop_order.limit)}`),
+      field('Target', inr(c.target)), field('Quantity', String(c.qty), short && `about ${inr(r.cost, 0)}`), field('Max loss', inr(c.max_loss.total), `incl. ${inr(c.max_loss.charges)} charges`),
       intraday ? field('Profit at target', signed(r.target_profit.total), `after ${inr(r.target_profit.charges)} charges`) : '', field('Exit by', exitByMode(c, openMode)))
-      : r.stop !== null ? h('dl', null, r.estimate ? field('Buy level', inr(r.level)) : field(r.trade_id ? 'You paid' : 'Entry', inr(r.entry)), field('Stop-loss', inr(r.stop)), field('Target', r.target === null ? 'None' : inr(r.target), r.estimate && 'estimate'), field('Exit by', exitByMode(r, openMode)))
+      : r.stop !== null ? h('dl', null, r.estimate ? field(short ? 'Last close' : 'Buy level', inr(r.level)) : field(r.trade_id ? 'You paid' : 'Entry', inr(r.entry)), field('Stop-loss', inr(r.stop)), field('Target', r.target === null ? 'None' : inr(r.target), r.estimate && 'estimate'), field('Exit by', exitByMode(r, openMode)))
         : h('p', { class: 'quiet' }, 'No trade levels for this stock right now.'),
     c && c.warning ? h('p', { class: 'warning' }, c.warning) : null,
-    c ? h('p', null, intraday ? PLACE_INTRADAY : PLACE_STOP) : null,
+    short && r.results ? h('p', { class: 'warning' }, `Company results are expected on ${dayYear(r.results)}, before the exit date. The price can jump that day, past the stop-loss too. If they are weak, the app will say sell.`) : null,
+    c ? h('p', null, intraday ? PLACE_INTRADAY : short ? PLACE_SHORT : PLACE_STOP) : null,
     c ? h('p', { class: 'quiet' }, intraday ? 'A sudden fall can lose more than the max loss.' : 'A gap at the open can lose more than the max loss.') : null,
     actions), intraday ? checkList(r.checks) : '');
   loadChart();
+}
+
+/* ---------------------------------------------------------------- one company (short term) */
+function loadCompany() {
+  const symbol = openSymbol;
+  fetch(`/api/company?symbol=${encodeURIComponent(symbol)}`).then((r) => r.json()).then((d) => {
+    if (openSymbol === symbol && openMode === 'short' && !d.error) { company = d; drawCompany(); }
+  }, () => {});
+}
+// Links come from the server, which allows only the publishers' own https addresses.
+const out = (x) => h('a', { href: x.link, target: '_blank', rel: 'noopener noreferrer' }, x.title);
+const items = (list, empty) => (list.length ? h('ul', { class: 'items' }, list.map((x) => h('li', null, out(x), sub(`${x.source}, ${dayYear(x.time)}${x.text ? '. ' + x.text : ''}`, x.serious && 'bad')))) : h('p', { class: 'quiet' }, empty));
+function drawCompany() {
+  const c = company, f = c.figures, ratio = (v) => (v === null ? 'Not known' : v.toFixed(1)), part = (v) => (v === null ? 'Not known' : `${Math.round(v * 100)}%`);
+  const line = (x) => h('li', { class: x.ok === false ? 'no' : x.ok ? 'yes' : 'ask' }, h('span', { class: 'mark', role: 'img', 'aria-label': MARKS[x.ok][1] }, MARKS[x.ok][0]), h('span', null, h('strong', null, x.name + ': '), x.text));
+  $('stock-company').replaceChildren(h('div', { class: 'card' }, h('strong', null, 'Company check'),
+    h('ul', { class: 'checks' }, c.checks.map(line)),
+    c.problems.length ? h('p', { class: 'warning' }, `Some data could not be updated. ${c.problems.join('; ')}`) : null));
+  $('stock-more').replaceChildren(
+    h('h3', null, 'Results and plans in the news'), items(c.talk, 'Nothing found about this company yet.'),
+    h('h3', null, 'Filings with the exchange'), items(c.filings, c.since ? `Nothing important since ${dayYear(c.since)}, when the app began reading them.` : 'Not read yet.'),
+    h('h3', null, 'Last results'), c.results.length ? table([
+      ['Reported', (r) => dayYear(r.date)], ['Profit per share', (r) => inr(r.reported)],
+      ['On a year ago', (r) => (r.growth === null ? 'Not known' : r.before < 0 ? 'Loss a year ago' : share(r.growth))],
+      ['Estimate', (r) => (r.estimate === null ? 'None' : inr(r.estimate))],
+      ['Against the estimate', (r) => (r.beat === null ? '' : share(r.beat))]], c.results) : h('p', { class: 'quiet' }, 'Yahoo has no past results for this company.'),
+    h('h3', null, 'Key figures'), h('dl', { class: 'figures' }, field('Price to profit (P/E)', ratio(f.pe)), field('P/E on next year’s forecast', ratio(f.forward_pe)),
+      field('Profit out of sales', part(f.margin)), field('Return on owners’ money', part(f.roe)), field('Held by promoters and insiders', part(f.insiders)), field('Held by funds', part(f.institutions)),
+      c.ex_dividend ? field('Buy before this day for the dividend', dayYear(c.ex_dividend)) : ''),
+    h('h3', null, 'Other news'), items(c.news, 'No other headlines name this company yet.'),
+    h('h3', null, 'Read more yourself'), h('ul', { class: 'items' }, c.links.map((x) => h('li', null, out(x)))));
 }
 
 function showProblem(e) {
@@ -327,7 +420,7 @@ function buyForm() {
       x.warnings.map((w) => h('p', { class: 'warning' }, w)).reduce((d, w) => (d.append(w), d), h('div')),
       h('dl', null, field('Stop-loss (unchanged)', inr(x.stop)), field('Your target', x.target === null ? 'None' : inr(x.target)),
         field('Risk per share', inr(x.risk_per_share)), field('Max loss', x.max_loss ? inr(x.max_loss.total) : 'n/a', x.max_loss && `incl. ${inr(x.max_loss.charges)} charges`), field('Exit by', exitByMode(x, mode))),
-      h('button', { type: 'button', class: 'main', onclick: () => post('/api/bought', { ...body, save: true }).then(() => { $('stock-form').replaceChildren(h('p', { role: 'status' }, x.stop_order ? `Saved. Place the stop-loss order in Groww now: ${stopOrder(x.stop_order)}. Then click “Stop-loss placed”.` : 'Saved. Place the stop-loss in Groww now if you have not already.')); return load(); }).catch(showProblem) }, x.warnings.length ? 'Save anyway' : 'Save trade'));
+      h('button', { type: 'button', class: 'main', onclick: () => post('/api/bought', { ...body, save: true }).then(() => { $('stock-form').replaceChildren(h('p', { role: 'status' }, mode === 'short' ? `Saved. Place a GTT sell order in Groww now: ${stopOrder(x.stop_order)}.` : x.stop_order ? `Saved. Place the stop-loss order in Groww now: ${stopOrder(x.stop_order)}. Then click “Stop-loss placed”.` : 'Saved. Place the stop-loss in Groww now if you have not already.')); return load(); }).catch(showProblem) }, x.warnings.length ? 'Save anyway' : 'Save trade'));
     const body = read();
   }, (e) => { out.replaceChildren(); showProblem(e); });
   const form = h('form', { class: 'card', onsubmit: (e) => { e.preventDefault(); check(); }, oninput: () => out.replaceChildren() },
@@ -383,7 +476,7 @@ function drawChart() {
   const W = box.clientWidth, H = Math.min(360, Math.max(260, W * 0.55)), right = 74, bottom = 24, top = 12;
   const all = chartData[chartKind], bars = all.slice(-Math.max(20, Math.floor((W - right) / 7)));
   if (!bars.length) return box.replaceChildren(h('p', { class: 'quiet' }, 'No candles to show yet.'));
-  const lines = [['Target', r.target, 'target'], [r.trade_id ? 'You paid' : r.entry_time ? 'Entry' : 'Buy level', r.entry ?? r.level, 'entry'], ['Stop', r.stop, 'stop']].filter((l) => l[1]);
+  const lines = [['Target', r.target, 'target'], [r.trade_id ? 'You paid' : r.entry_time ? 'Entry' : openMode === 'short' ? 'Last close' : 'Buy level', r.entry ?? r.level, 'entry'], ['Stop', r.stop, 'stop']].filter((l) => l[1]);
   const lo = Math.min(...bars.map((b) => b.low), ...lines.map((l) => l[1])), hi = Math.max(...bars.map((b) => b.high), ...lines.map((l) => l[1]));
   const pad = (hi - lo) * 0.05 || 1, y = (v) => top + (hi + pad - v) / (hi - lo + 2 * pad) * (H - top - bottom);
   const step = (W - right) / bars.length, x = (i) => (i + 0.5) * step, bw = Math.max(2, Math.min(12, step - 2));
@@ -448,11 +541,13 @@ function lost() {
   $('error').textContent = 'The app is not answering, so nothing on this page is updating. Check that it is still running in the terminal.';
   if (!state || Date.now() - lastGood < 30e3) return;
   // Old rows must not keep inviting a purchase.
-  for (const r of [...state.rows, ...(state.intraday.rows || [])]) if (r.action === 'BUY SIGNAL') { r.action = 'STALE'; r.reason = 'The app stopped updating'; r.card = null; }
+  for (const r of [...state.rows, ...others().flatMap((mode) => state[mode].rows)]) if (r.action === 'BUY SIGNAL') { r.action = 'STALE'; r.reason = 'The app stopped updating'; r.card = null; }
   $('rows').replaceChildren(rowsTable(state.rows));
   $('rows').classList.add('off');
   if (state.intraday.enabled) $('i-rows').replaceChildren(rowsTable(state.intraday.rows, 'intraday'));
   $('i-rows').classList.add('off');
+  if (state.short.enabled) $('s-rows').replaceChildren(shortTable(state.short.rows));
+  $('s-rows').classList.add('off');
   if (openSymbol) drawStock();
 }
 async function load() {

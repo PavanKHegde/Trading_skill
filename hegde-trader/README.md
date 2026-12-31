@@ -1,42 +1,183 @@
-# india-trader-skills
+# Hegde Trader
 
-Twelve agent skills (`SKILL.md` + deterministic Python + tests) for **NSE/BSE research,
-deterministic risk control, paper trading and human-confirmed execution**, with **Groww** as the
-primary broker. Works with any agent that reads the `SKILL.md` convention (terminal or editor agents).
+Tools for trading Indian (NSE) stocks, in two parts:
 
-> **Not investment advice.** This is personal research tooling, used at your own risk. It is not a
-> SEBI-registered adviser or research analyst. It never places a live order on its own: every order
-> needs a risk PASS, your explicit yes for that single order, and your Allow on the agent's
-> permission prompt.
+- **Live Signals screen:** a web page on your own computer that shows when to buy, the stop-loss, the target and when to
+  sell. It has separate tabs for swing, intraday and short-term (up to 2 months) trades. It cannot place an order: you
+  place every trade yourself in the Groww app.
+- **Agent skills:** twelve skills for an AI coding agent, covering research, trade plans, position sizing, risk checks
+  and paper trading.
 
-## Quickstart (paper mode, 2 minutes)
+> **Not investment advice.** This is personal research tooling, used at your own risk. It is not a SEBI-registered
+> adviser or research analyst. The intraday and short-term tabs are for practice: follow them on paper before you use
+> real money.
+
+## Start the screen
+
+You need Python 3.10 or newer.
 
 ```bash
-git clone <this repo> && cd india-trader-skills
-python -m pip install -r requirements.txt         # yfinance + pytest; the core is stdlib-only
-cp trader/config.json.example trader/config.json  # set capital_inr and your limits
-python -m pytest                                  # 370+ tests, all offline
-python skills/ind-trader/scripts/status.py        # market session, constants freshness, next step
+git clone https://github.com/PavanKHegde/Trading_skill.git
+cd Trading_skill/hegde-trader
+python3 -m venv .venv && source .venv/bin/activate       # Windows: .venv\Scripts\activate
+python -m pip install -r requirements.txt
+cp trader/config.json.example trader/config.json         # then set capital_inr to your own amount
+python -m app                                            # real prices from Yahoo Finance
 ```
 
-Then ask your agent: **"/ind-trader RELIANCE"**, or run the steps yourself:
+Open **http://127.0.0.1:8750**. Only this computer can open the page. Press Ctrl+C in the terminal to stop it.
+
+- **Try it first:** `DATA_PROVIDER=demo python -m app` runs the swing tab on invented stocks at any time of day.
+- **Keep a Mac awake** while it runs: `caffeinate -i python -m app`.
+- **Provider and port:** copy `.env.example` to `.env` and edit it.
+
+## The tabs
+
+| Tab | What it shows |
+| --- | --- |
+| Signals | Swing trades in your watchlist, held for up to 15 trading days |
+| Intraday | Same-day trades in your watchlist, sold by 15:05 |
+| Short term | The best of the NIFTY 100, held for up to about 2 months, with a company check for each stock |
+| Plan | What to watch on the next trading day, ready after 15:45 IST |
+| My trades | The trades you recorded with "I bought", with charges and results |
+| App record | Every signal the app gave, counted as if each one had been bought |
+
+My trades and App record are for swing trades. Intraday and Short term keep their own on their tabs.
+
+## A trading day
+
+1. Start the app before 09:15 IST, open the page and press **Turn on alerts**.
+2. On **BUY SIGNAL**, open the trade card. Check the live price in Groww and pay no more than the highest price shown.
+3. Buy in Groww: **Delivery** for swing and short term, **Intraday** for intraday. Place the stop-loss order right away.
+   For short term, use a GTT order.
+4. Press **I bought** and enter your price. The app then works out your own levels and follows the trade.
+5. On **SELL IN GROWW**, sell, cancel any stop-loss order still open, and press **I sold**.
+
+Alerts work only while the page is open. The app is not a stop-loss: keep the order in Groww.
+
+## How signals are chosen
+
+| | Swing | Intraday (practice) | Short term (practice) |
+| --- | --- | --- | --- |
+| Stocks | Your watchlist, up to 25 | Your watchlist, up to 25 | NIFTY 100 |
+| Buy when | The price reaches its 20-day high in an uptrend | A 5-minute candle closes above the first 15 minutes' high, on strong volume | It ranks in the best 10 for price and profit growth, in an uptrend |
+| New signals | Market hours | 09:30 to 14:30 | 09:30 to 15:00 |
+| Stop-loss | 1.5 x ATR below | Middle of the first 15 minutes' range | 3 x ATR below |
+| Target | 2 x the risk | 2 x the risk | 4 x the risk |
+| Sell at the latest | After 15 trading days | 15:05 the same day | After 42 trading days, or when new results are weak |
+| Price can be at most | 20 minutes old | 2 minutes old | 20 minutes old |
+| Code | `app/rules.py` | `app/intraday_rules.py` | `app/short_rules.py` |
+
+ATR is the stock's usual daily move over 14 days. Quantity is the smaller of two limits: 1% of your capital at risk, or
+20% of it in one stock. Both come from `trader/config.json`, and charges are not part of that sum.
+
+**Swing.** An uptrend means the last close is above the 50-day average, and the 20-day average is above the 50-day one
+(both exponential). A stock that jumps far past the level before it can be bought gives no signal.
+
+**Intraday.** The candle must also close above the day's average price (VWAP) on 1.5 times the usual volume. The buy
+level is raised when the target would earn less than the stop-loss costs after charges. `app/intraday_checks.py` allows a
+signal only if the stock:
+
+- trades enough value each day (`mis_min_traded_value_cr`) and usually moves 1% to 5% a day,
+- opened within 3% of the last close, and has had no company results since the last session,
+- has a gap of at most 0.10% between buyers and sellers.
+
+There are no signals on RBI decision or Budget days. Buy signals also stop for the day at `max_orders_per_day` trades or a
+loss of `daily_loss_limit_pct`, counted from the trades you record. `allow_intraday` is for the agent skills and does
+not switch this tab.
+
+**Short term.** Stocks are ranked by their 6- and 12-month gains (without the latest month, divided by how much they
+swing), by profit growth in the last results (counts double) and by how far those results beat the estimate. A stock is
+bought only if:
+
+- profit per share grew on a year ago, and the results did not miss the estimate by 5% or more,
+- its last close is above the 50-day average, and that is above the 200-day average,
+- the NIFTY 50 is above its own 200-day average.
+
+There are at most 5 stocks at a time and 2 from one industry. After an exit, the same stock rests for 21 trading days. A
+signal can be bought for 3 trading days, up to its highest price.
+
+### Past results
+
+Each tab shows its current figures. Read them before you trust a signal.
+
+- **Intraday:** the rules lost money after charges on the sessions tested in December 2026.
+- **Short term:** the rules were chosen on 2017-2021 and checked on 2022-2026. There they made about ₹9,200 on ₹40,000
+  after charges (average of six start dates), while the NIFTY 50 rose over 40%. 28 of 83 one-year periods lost money, and
+  so did 2022 and 2026. The test uses today's NIFTY 100, which flatters it.
+
+## Company check (short term)
+
+Click a stock on the Short term tab for its last results, sales, debt, cash, analysts' forecasts and price targets, next
+results date, exchange filings, headlines and results-call highlights. These inform you and do not change the ranking,
+because they could not be tested on the past. Two things do stop a buy signal:
+
+- a serious filing in the last 30 days: fraud, a default, an auditor resigning or a rating cut,
+- results that are due but whose figures have not arrived.
+
+**Not checked on any tab:** exchange watch lists (ASM/GSM), pledged shares, bulk and block deals, circuit limits and full
+call transcripts. The app lists news on the Short term tab only, and does not judge it.
+
+## Where the data comes from
+
+- **Prices, results, forecasts:** Yahoo Finance, which is unofficial and can be late or wrong. Yahoo sometimes mixes a
+  company's own accounts with its group accounts, which makes profit growth look too high. If a figure looks extreme,
+  check it on Screener through the link on the stock's page.
+- **Filings and news:** NSE's public RSS feed, and the feeds of CNBC-TV18, Economic Times, Mint and BusinessLine, once an
+  hour. NSE's terms forbid automated collection from its web pages, so the app does not do that. Feeds hold recent items
+  only, so filings from days when the app is off can be missed.
+- **If a source fails**, the page says so. The app never switches provider by itself and never fills in a price.
+
+## Your files
+
+Everything personal stays in `trader/` and is not in git.
+
+| File | What it holds |
+| --- | --- |
+| `trader/config.json` | Capital and risk limits |
+| `trader/watchlist.json` | Stocks for the swing and intraday tabs (or use "Edit watchlist" on the page) |
+| `trader/live_signals_yahoo.db` | Swing signals and trades |
+| `trader/live_signals_yahoo_intraday.db`, `trader/live_signals_yahoo_short.db` | The same for the other two tabs |
+
+Back up `trader/live_signals_yahoo*.db` if you care about your trade history.
+
+## Agent skills
+
+The skills work with any agent that reads the `SKILL.md` convention. They start in paper mode. No live order goes out
+without a risk PASS, your explicit yes for that single order, and your Allow on the agent's permission prompt.
+
+Ask your agent **"/ind-trader RELIANCE"**, or run the steps yourself:
 
 ```bash
+python skills/ind-trader/scripts/status.py                   # market session, freshness, next step
 python skills/ind-technical/scripts/mtf.py RELIANCE          # weekly -> daily -> intraday confluence
-python skills/ind-plan/scripts/plan.py build RELIANCE         # entry, ATR stop, R targets, trail
+python skills/ind-plan/scripts/plan.py build RELIANCE        # entry, ATR stop, R targets, trail
 python skills/ind-timemachine/scripts/timemachine.py RELIANCE --from-plan   # replay + 10,000-run Monte Carlo
-python skills/ind-budget/scripts/size.py plan                 # INR sizing -> orders.json
-python skills/ind-risk/scripts/check.py                       # hard PASS / BLOCK
-python skills/ind-broker/scripts/broker.py show               # tickets; approve one; execute (paper)
+python skills/ind-budget/scripts/size.py plan                # INR sizing -> orders.json
+python skills/ind-risk/scripts/check.py                      # hard PASS / BLOCK
+python skills/ind-broker/scripts/broker.py show              # tickets; approve one; execute (paper)
 ```
 
-`ind-risk` needs `trader/outputs/market_snapshot.json` (price, circuit band, market cap, traded
-value, sector, surveillance). `ind-screener` writes it, or add the rows yourself from Groww quotes.
-Missing liquidity data is a BLOCK, by design.
+`ind-risk` needs `trader/outputs/market_snapshot.json` (price, circuit band, market cap, traded value, sector,
+surveillance). `ind-screener` writes it, or add the rows yourself from Groww quotes. Missing liquidity data is a BLOCK,
+by design. The daily routine and the paper-to-live checklist are in [RUNBOOK.md](RUNBOOK.md).
 
-The day-to-day routine and the paper-to-live checklist are in [RUNBOOK.md](RUNBOOK.md).
+| # | skill | does | writes |
+| --- | --- | --- | --- |
+| 01 | `ind-trader` | orchestrator, rules, status | - |
+| 02 | `ind-regime` | NIFTY trend, India VIX, FII/DII, GIFT Nifty, breadth -> exposure multiplier | regime.json |
+| 03 | `ind-screener` | Screener.in fundamentals + liquidity hygiene + surveillance exclusion | screen.json, market_snapshot.json |
+| 04 | `ind-analyst` | forensic red flags: pledge, CFO/PAT, leverage, auditor, valuation | analysis.json |
+| 05 | `ind-smartmoney` | bulk/block deals, SEBI PIT insider trades, pledges | smartmoney.json |
+| 06 | `ind-news` | NSE/BSE announcements, results dates, expiries, holidays | events.json |
+| 07 | `ind-technical` | MTF confluence, RSI divergence, Fibonacci, S/R, ATR, ADX, Chandelier | technical.json |
+| 08 | `ind-plan` | validated plan.json: entry, stop, targets, ATR trail, time stop | plan.json |
+| 09 | `ind-timemachine` | walk-forward replay with Indian costs + seeded Monte Carlo | replay.json |
+| 10 | `ind-budget` | INR sizing, cash buffer, position/sector caps, lots | orders.json |
+| 11 | `ind-risk` | hard deterministic gate | risk_verdict.json |
+| 12 | `ind-broker` | tickets, paper/MCP/API/Chrome-assisted execution, exit monitor, GTT/SL-L guide, journal + tax | tickets.json, journal.json |
 
-## Any amount, any chat
+### Any amount, any chat
 
 State the amount and style in the chat ("I have ₹40,000, find me a swing trade"), or pass them:
 
@@ -46,75 +187,31 @@ python skills/ind-budget/scripts/size.py affordable --budget 40000     # which a
 python -m shared.position_monitor                                      # HOLD / TRAIL_STOP / EXIT_*
 ```
 
-Intraday (MIS) needs `allow_intraday: true`, today's 5m bars (`--style intraday --intraday FILE`) and
-is limited to entries between 09:30 and 14:30 IST. Small amounts often fail the charge test: Groww's
-minimum brokerage and the DP fee on delivery sells are fixed costs.
+Intraday (MIS) needs `allow_intraday: true`, today's 5m bars (`--style intraday --intraday FILE`) and is limited to
+entries between 09:30 and 14:30 IST. Small amounts often fail the charge test: Groww's minimum brokerage and the DP fee
+on delivery sells are fixed costs. The skills also subtract charges and a cash buffer, so they can suggest fewer shares
+than the screen.
 
-## Live Signals screen
+## Orders through an agent (optional)
 
-A local web page with rule-based swing signals, and intraday signals on a tab of their own. It shows levels; you place every trade yourself in
-the Groww app. It cannot place an order and loads none of the broker code below.
+The Live Signals screen uses none of this. It is only for the agent skills.
 
-```bash
-DATA_PROVIDER=demo python -m app       # invented stocks, any time of day: start here
-python -m app                          # real prices from Yahoo Finance
-```
-
-Open http://127.0.0.1:8750. It answers only on this computer. To set the provider or port for good,
-copy `.env.example` to `.env`. Capital and risk limits come from `trader/config.json`, stocks from
-`trader/watchlist.json` (or "Edit watchlist" on the page).
-
-- **Prices:** `yahoo` is unofficial and can be late. The app asks at most once a minute, shows the
-  candle's own time, and gives no BUY SIGNAL when a price is over 20 minutes old (2 minutes for intraday). It never switches
-  provider by itself. Each provider has its own database, `trader/live_signals_<provider>.db`.
-- **Rules:** `app/rules.py`. Uptrend (close > EMA50, EMA20 > EMA50), buy at the 20-day high, stop
-  1.5 x ATR(14) below, target 2 x risk, out after 15 trading days. The agent skills keep their own rules.
-- **Intraday (practice):** `app/intraday_rules.py`. First completed 5-minute candle, 09:30-14:30, that closes
-  above the buy level and VWAP on 1.5 x the usual volume. The buy level is the 09:15-09:30 high, or higher when
-  the target would otherwise earn less than the stop loses after charges. Stop at the middle of that range,
-  target 2 x risk, out by 15:05, one signal per stock per day. Every level is a price NSE's price steps allow.
-- **Intraday checks:** `app/intraday_checks.py`. No signal unless the stock trades `mis_min_traded_value_cr` a day,
-  usually moves 1-5% a day, opened within 3% of the last close, has had no results since the last session, and
-  there is no RBI decision or Budget that day. A signal also needs a buy-sell gap of at most 0.10%. Results dates
-  and quotes come from Yahoo. RBI dates are loaded up to 31 Mar 2027: add the next year's to `EVENT_DAYS`.
-  News, block deals, circuit limits and exchange watch lists are not checked.
-- **Intraday limits:** buy signals stop for the day at `max_orders_per_day` trades or a loss of
-  `daily_loss_limit_pct`, counted from the trades you record. These rules lost money after charges on the
-  sessions tested in December 2026; the tab shows the current figure. Real prices only, not in the demo. The
-  database is `trader/live_signals_yahoo_intraday.db`. `allow_intraday` in `trader/config.json` is for the
-  agent skills and does not switch this tab.
-- **Quantity:** the smaller of 1% risk and the 20% position limit, before charges. `shared/sizing.py`
-  also subtracts charges and a cash buffer, so the skills can suggest fewer shares.
-- **Evening plan:** ready after 15:45 IST and refreshed at 16:15, once NSE's closing auction has settled.
-- **Alerts** work only while the page is open. Keep the stop-loss order in Groww: the app is not a stop.
-- **Back up** `trader/live_signals_yahoo*.db` if you care about your trade history. It is not in git.
-
-## Placing orders: `groww_chrome`
-
-Free. Needs Chrome and the `chrome-devtools` MCP. **You click the final Buy / Sell.**
-
-`groww_chrome`: the agent opens the stock on groww.in, fills side, product, quantity and limit price,
-outlines the form, prints the summary and stops. You review and click. It never handles your
-password, MPIN or OTP. The stop before the final button is a rule the agent follows, backed by your
-permission prompts; the code cannot intercept a browser click, so read each prompt. Check that your
-use of browser automation is allowed by Groww's terms.
-
-## Connect Groww (MCP, recommended)
+### Groww MCP
 
 ```bash
 cp .mcp.json.example .mcp.json                   # Groww hosted MCP: https://mcp.groww.in/mcp
 # merge agent-settings.json.example into your agent's project settings so order tools always ask
 ```
 
-In your MCP client's menu (usually `/mcp`), choose **groww**, **Authenticate** (OAuth in the browser; the session
+In your MCP client's menu (usually `/mcp`), choose **groww**, then **Authenticate** (OAuth in the browser; the session
 lasts a day). Set `"broker_mode": "groww_mcp"` in `trader/config.json`. Then once per session:
 
 ```bash
 python -m shared.brokers.capabilities --tools "<the MCP tool names your agent lists>"
 ```
 
-so the skills know whether they can place orders through MCP or should hand you a ticket to place in
-the Groww app. **Selling holdings needs DDPI** enabled in the Groww app.
+This tells the skills whether they can place orders through MCP or should hand you a ticket to place in the Groww app.
+**Selling holdings needs DDPI** enabled in the Groww app.
 
 ### First Live MCP Discovery (do this before any order)
 
@@ -138,30 +235,18 @@ connector with the same address.
 
 ### Chrome-assisted orders (`groww_chrome`)
 
+The agent opens the stock on groww.in, fills in side, product, quantity and limit price, outlines the form, prints the
+summary and stops. **You click the final Buy or Sell.** It never handles your password, MPIN or OTP. The stop before the
+final button is a rule the agent follows, backed by your permission prompts; the code cannot intercept a browser click,
+so read each prompt. Check that Groww's terms allow your use of browser automation.
+
 1. `.mcp.json.example` includes `chrome-devtools` with `--autoConnect`. It needs Node and Chrome 144+.
-2. In Chrome, turn on remote debugging at `chrome://inspect/#remote-debugging` and Allow the prompt
-   when the agent connects. Use a Chrome profile that holds only Groww.
-3. Merge `agent-settings.json.example`, log in to groww.in yourself, and set
-   `"broker_mode": "groww_chrome"` in `trader/config.json`.
+2. In Chrome, turn on remote debugging at `chrome://inspect/#remote-debugging` and Allow the prompt when the agent
+   connects. Use a Chrome profile that holds only Groww.
+3. Merge `agent-settings.json.example`, log in to groww.in yourself, and set `"broker_mode": "groww_chrome"` in
+   `trader/config.json`.
 
-## Skills
-
-| # | skill | does | writes |
-| --- | --- | --- | --- |
-| 01 | `ind-trader` | orchestrator, rules, status | - |
-| 02 | `ind-regime` | NIFTY trend, India VIX, FII/DII, GIFT Nifty, breadth -> exposure multiplier | regime.json |
-| 03 | `ind-screener` | Screener.in fundamentals + liquidity hygiene + surveillance exclusion | screen.json, market_snapshot.json |
-| 04 | `ind-analyst` | forensic red flags: pledge, CFO/PAT, leverage, auditor, valuation | analysis.json |
-| 05 | `ind-smartmoney` | bulk/block deals, SEBI PIT insider trades, pledges | smartmoney.json |
-| 06 | `ind-news` | NSE/BSE announcements, results dates, expiries, holidays | events.json |
-| 07 | `ind-technical` | MTF confluence, RSI divergence, Fibonacci, S/R, ATR, ADX, Chandelier | technical.json |
-| 08 | `ind-plan` | validated plan.json: entry, stop, targets, ATR trail, time stop | plan.json |
-| 09 | `ind-timemachine` | walk-forward replay with Indian costs + seeded Monte Carlo | replay.json |
-| 10 | `ind-budget` | INR sizing, cash buffer, position/sector caps, lots | orders.json |
-| 11 | `ind-risk` | hard deterministic gate | risk_verdict.json |
-| 12 | `ind-broker` | tickets, paper/MCP/API/Chrome-assisted execution, exit monitor, GTT/SL-L guide, journal + tax | tickets.json, journal.json |
-
-## Layout
+## Folders
 
 ```text
 shared/india_constants.py   every rate, charge, tax rule, holiday, lot size and filter (LAST_VERIFIED_DATE + 120-day warning)
@@ -181,20 +266,32 @@ shared/data_provider.py     cache -> yfinance (.NS/.BO), or CSV/JSON (incl. save
 shared/session.py           per-chat budget, style, leverage      shared/affordability.py   what fits a budget
 shared/intraday.py          ORB and VWAP pullback setups
 shared/position_monitor.py  stop / trail / target / time exits for open trades
-app/                        Live Signals screen: rules, engine, store, server, providers/ (yahoo, demo), static/
+app/                        Live Signals screen: engine, store, server, providers/ (yahoo, demo), static/ (the page)
+app/rules.py                swing rules             app/intraday_rules.py, intraday_checks.py   intraday rules
+app/short_rules.py          short-term rules        app/company.py, feeds.py, nifty100.py       company data, stock list
 shared/brokers/             base (Order, ApprovedTicket), paper_broker, groww_chrome, capabilities
 skills/<name>/SKILL.md + scripts/   trader/ (gitignored runtime state)   tests/
 ```
 
-## Keeping the rulebook current
+## Keeping it current
 
-All market numbers live in `shared/india_constants.py`, last verified **10 Dec 2026**. Every script
-output carries `constants_warning` once they are more than 120 days old. Re-verify STT, NSE/BSE
-transaction charges, Groww pricing, lot sizes and the holiday list (NSE publishes the next year's
-list in December. 2027 is loaded from circular NSE/CMTR/78111; 2028 dates only know fixed national
-holidays and are flagged `calendar_known: false`).
+- **Market rules:** all rates, charges, lot sizes and holidays live in `shared/india_constants.py`, last verified
+  **10 Dec 2026**. Every skill script shows `constants_warning` once they are more than 120 days old. Then re-verify STT,
+  NSE/BSE transaction charges, Groww pricing, lot sizes and the holiday list.
+- **Holidays:** NSE publishes the next year's list in December. 2027 is loaded from circular NSE/CMTR/78111; 2028 dates
+  only know fixed national holidays and are flagged `calendar_known: false`.
+- **RBI dates** are loaded up to 31 Mar 2027. Add the next ones to `EVENT_DAYS` in `app/intraday_checks.py`.
+- **NIFTY 100:** NSE changes the index at the end of March and September. Update `STOCKS` and `AS_OF` in
+  `app/nifty100.py` from the link in that file. Yahoo sometimes misses a bonus or demerger, and such a stock is then
+  ranked too low until a year has passed.
+
+## Tests
+
+```bash
+python -m pytest        # about 590 tests, all offline
+```
 
 ## Credits
 
-Built on ideas, rules and some adapted code from six MIT projects; see [CREDITS.md](CREDITS.md).
-MIT licensed, see [LICENSE](LICENSE).
+Hegde Trader is built on [india-trader-skills](https://github.com/jeeva-dev06/india-trader-skills) and on ideas, rules and
+some adapted code from six more MIT projects; see [CREDITS.md](CREDITS.md). MIT licensed, see [LICENSE](LICENSE).

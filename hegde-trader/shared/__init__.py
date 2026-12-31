@@ -1,4 +1,4 @@
-"""india-trader-skills shared deterministic library."""
+"""Hegde Trader's shared deterministic library."""
 import sys as _sys
 
 __version__ = "1.0.0"

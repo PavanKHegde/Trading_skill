@@ -150,7 +150,7 @@ class DemoProvider(Provider):
                         "volume": float(rng.randint(2_000, 12_000))})
         return out
 
-    def daily(self, symbols):
+    def daily(self, symbols, years=2):
         out = {}
         for s in symbols:
             if s not in STOCKS:

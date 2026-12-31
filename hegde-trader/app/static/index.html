@@ -33,6 +33,7 @@
 <nav aria-label="Views">
   <button type="button" data-tab="signals" aria-pressed="true">Signals</button>
   <button type="button" data-tab="intraday" aria-pressed="false">Intraday</button>
+  <button type="button" data-tab="short" aria-pressed="false">Short term</button>
   <button type="button" data-tab="plan" aria-pressed="false">Plan</button>
   <button type="button" data-tab="trades" aria-pressed="false">My trades</button>
   <button type="button" data-tab="record" aria-pressed="false">App record</button>
@@ -71,6 +72,25 @@
       <div id="i-record"></div>
     </div>
   </section>
+  <section id="short" hidden>
+    <p id="s-off" hidden></p>
+    <div id="s-on">
+      <p id="s-practice" class="warning"></p>
+      <p id="s-error" class="warning" hidden></p>
+      <p id="s-market"></p>
+      <p>Choose <strong>Delivery</strong> in Groww. Right after you buy, place a <strong>GTT</strong> sell order for the stop-loss, because it stays active for up to a year. Then hold until the app says SELL IN GROWW, at most about 2 months.</p>
+      <div id="s-rows"></div>
+      <div class="notes quiet">
+        <p id="s-list"></p>
+        <p>How stocks are chosen: all 100 are ranked by price gains over 6 and 12 months, by profit growth in the last results (this counts most) and by how far those results beat the analysts’ estimate. The app buys from the best 10 only if profit grew on a year ago, the results did not miss the estimate by 5% or more, and the price is in an uptrend. There are at most 5 stocks at a time, with 2 from one industry, and no new ones while the NIFTY 50 is below its 200-day average.</p>
+        <p>Levels: the stop-loss is 3 times the usual daily move (ATR) below the entry, the target is 4 times the risk, and the time limit is 42 trading days. The app also says sell when new results are weak. A signal can be bought for 3 trading days while the price is at or below the highest price to pay.</p>
+        <p>Company check: click a stock to see it. Sales, debt, cash, analysts’ forecasts, price targets and news could not be tested on past prices, so they inform you and do not change the ranking. A serious exchange filing, such as fraud, a loan default or an auditor resigning, stops a buy signal for 30 days.</p>
+        <p>Sources: results, figures and forecasts come from Yahoo. Filings come from NSE’s public feed, and headlines from the feeds of CNBC-TV18, Economic Times, Mint and BusinessLine. The lists grow while the app runs, and days when it is off can be missing. The app does not judge the news and can miss things, so read it yourself. Amounts are before income tax on profits.</p>
+      </div>
+      <div id="s-trades"></div>
+      <div id="s-record"></div>
+    </div>
+  </section>
   <section id="plan" hidden></section>
   <section id="trades" hidden></section>
   <section id="record" hidden></section>
@@ -84,11 +104,13 @@
   <div id="stock-action"></div>
   <div id="stock-card"></div>
   <div id="stock-form"></div>
+  <div id="stock-company"></div>
   <div class="chart-head">
     <button type="button" data-chart="daily" aria-pressed="true">Daily</button>
     <button type="button" data-chart="five_minute" aria-pressed="false">5 minutes</button>
   </div>
   <div id="chart" class="chart"></div>
+  <div id="stock-more"></div>
 </dialog>
 <script src="/app.js"></script>
 </body>
