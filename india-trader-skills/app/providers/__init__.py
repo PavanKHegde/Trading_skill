@@ -41,6 +41,14 @@ class Provider(abc.ABC):
         """The latest session's 1-minute candles in the same form. Needed only when intraday works."""
         raise ProviderError(f"{self.label} has no 1-minute prices")
 
+    def results_dates(self, symbols: list[str]) -> tuple[dict[str, list[dt.date]], dict[str, str]]:
+        """({symbol: recent and coming results dates in India}, {symbol: error}). Only for intraday."""
+        raise ProviderError(f"{self.label} has no results dates")
+
+    def quote(self, symbol: str) -> dict | None:
+        """{"bid", "ask"} now, or None when either is missing. Only for intraday."""
+        raise ProviderError(f"{self.label} has no buy and sell prices")
+
 
 def get_provider(name: str, **kw) -> Provider:
     key = (name or "yahoo").strip().lower()

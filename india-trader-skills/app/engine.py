@@ -50,6 +50,7 @@ def _day(d: dt.date) -> str:
 
 class Engine:
     segment = "delivery"                         # which charges the max loss assumes
+    hold_text = "Signal open, don't enter late."
     max_age = MAX_AGE
 
     def __init__(self, provider: Provider, store: Store, clock=time.monotonic, interval: float | None = None):
@@ -180,11 +181,15 @@ class Engine:
             except ValueError as e:                # config.json or watchlist.json cannot be read
                 self._setup_error = str(e)
                 return asked
+            if self.intraday and asked:
+                self.intraday.before_signals(now)
             try:                                   # also after a failure: exit dates still arrive
                 with self._lock:
                     self._process(now)
                     if self.intraday:
                         self.intraday._process(now)
+                if self.intraday and asked:
+                    self.intraday.after_signals(now)
             except ValueError as e:
                 self._setup_error = str(e)
             return asked
@@ -384,7 +389,7 @@ class Engine:
         if self._rescaled(tr):
             note = "Share split or bonus: these levels no longer apply. Work out new ones in Groww."
             self.store.update_trade(tr["id"], paused=note)
-            self.store.add_alert(f"paused:{tr['id']}", now, "CHECK", s, f"{s}: check this trade", note)
+            self.store.add_alert(self._alert_key("paused", tr), now, "CHECK", s, f"{s}: check this trade", note)
             return
         first = tr["checked_through"] is None
         candles = self._candles_since(s, tr["checked_through"] or tr["buy_time"] - rules.CANDLE, include=False)
@@ -410,12 +415,17 @@ class Engine:
         if hit:
             self._alert_sell(tr, hit, note, now)
 
+    @staticmethod
+    def _alert_key(kind: str, tr: dict) -> str:
+        """An id can be used again after a trade is removed, so the key also holds when it was recorded."""
+        return f"{kind}:{tr['id']}:{tr['recorded_at'].isoformat()}"
+
     def _alert_sell(self, tr: dict, hit: dict, note: str, now: dt.datetime) -> None:
         self.store.update_trade(tr["id"], alert_reason=hit["reason"], alert_price=hit["price"],
                                 alert_time=hit["t"], alert_detected=now, alert_note=note)
         price = "no price available" if hit["price"] is None else inr(hit["price"])
         body = f"{hit['reason']}: {price} at {_hm(hit['t'])} IST on {_day(hit['t'].date())}. {note}".strip()
-        self.store.add_alert(f"sell:{tr['id']}", now, "SELL", tr["symbol"], f"{SELL}: {tr['symbol']}", body)
+        self.store.add_alert(self._alert_key("sell", tr), now, "SELL", tr["symbol"], f"{SELL}: {tr['symbol']}", body)
 
     def _announce_buy(self, symbol: str, now: dt.datetime) -> None:
         sig = self.store.open_signal(symbol)
@@ -535,7 +545,7 @@ class Engine:
             return {**out, "action": BUY, "card": card, "reason": f"Pay at most {inr(sig['max_price'])}"}
         if market_status(now)["phase"] == "open" and (not price or price["stale"]):
             return {**out, "action": STALE, "reason": f"A signal is open, but {self._old_price()}"}
-        return {**out, "action": HOLD, "reason": f"Signal open, don't enter late. {block}."}
+        return {**out, "action": HOLD, "reason": f"{self.hold_text} {block}."}
 
     def _old_price(self) -> str:
         return f"the price is over {int(self.max_age.total_seconds() // 60)} minutes old"
@@ -784,6 +794,9 @@ class Engine:
             self.store.update_trade(trade_id, sell_price=price, sell_time=when)
             return {"symbol": tr["symbol"], "same_day": when.date() == tr["buy_time"].date(),
                     **self._trade_result(tr, price, when)}
+
+    def stop_placed(self, trade_id: int) -> None:
+        raise UserError("Only intraday trades ask for this")
 
     def remove_trade(self, trade_id: int) -> None:
         with self._lock:

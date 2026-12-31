@@ -70,10 +70,18 @@ copy `.env.example` to `.env`. Capital and risk limits come from `trader/config.
 - **Rules:** `app/rules.py`. Uptrend (close > EMA50, EMA20 > EMA50), buy at the 20-day high, stop
   1.5 x ATR(14) below, target 2 x risk, out after 15 trading days. The agent skills keep their own rules.
 - **Intraday (practice):** `app/intraday_rules.py`. First completed 5-minute candle, 09:30-14:30, that closes
-  above the 09:15-09:30 high and VWAP on 1.5 x the usual volume. Stop at the middle of that range, target
-  2 x risk, out by 15:05, one signal per stock per day. These rules lost money after charges on the
-  sessions tested in December 2026; the tab shows the current figure. Real prices only, not in the demo. It keeps its own
-  database, `trader/live_signals_yahoo_intraday.db`. `allow_intraday` in `trader/config.json` is for the
+  above the buy level and VWAP on 1.5 x the usual volume. The buy level is the 09:15-09:30 high, or higher when
+  the target would otherwise earn less than the stop loses after charges. Stop at the middle of that range,
+  target 2 x risk, out by 15:05, one signal per stock per day. Every level is a price NSE's price steps allow.
+- **Intraday checks:** `app/intraday_checks.py`. No signal unless the stock trades `mis_min_traded_value_cr` a day,
+  usually moves 1-5% a day, opened within 3% of the last close, has had no results since the last session, and
+  there is no RBI decision or Budget that day. A signal also needs a buy-sell gap of at most 0.10%. Results dates
+  and quotes come from Yahoo. RBI dates are loaded up to 31 Mar 2027: add the next year's to `EVENT_DAYS`.
+  News, block deals, circuit limits and exchange watch lists are not checked.
+- **Intraday limits:** buy signals stop for the day at `max_orders_per_day` trades or a loss of
+  `daily_loss_limit_pct`, counted from the trades you record. These rules lost money after charges on the
+  sessions tested in December 2026; the tab shows the current figure. Real prices only, not in the demo. The
+  database is `trader/live_signals_yahoo_intraday.db`. `allow_intraday` in `trader/config.json` is for the
   agent skills and does not switch this tab.
 - **Quantity:** the smaller of 1% risk and the 20% position limit, before charges. `shared/sizing.py`
   also subtracts charges and a cash buffer, so the skills can suggest fewer shares.

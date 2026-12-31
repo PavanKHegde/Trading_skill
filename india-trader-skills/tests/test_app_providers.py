@@ -67,6 +67,36 @@ def test_yahoo_one_minute_candles_for_intraday():
     assert YahooProvider.intraday_off is None
 
 
+class FakeTicker:
+    def __init__(self, symbol):
+        self.symbol = symbol
+
+    def get_earnings_dates(self, limit):
+        if self.symbol == "BAD":
+            raise KeyError("no table")
+        # 8 January 20:00 in New York is already 9 January in India
+        return pd.DataFrame({"x": [1, 2]}, index=pd.DatetimeIndex(["2027-01-08 20:00", "2026-10-08 06:00"],
+                                                                  tz="America/New_York"))
+
+    @property
+    def info(self):
+        now = dt.datetime.now(IST).timestamp()
+        return {"TCS": {"bid": 2506.8, "ask": 2507.4, "regularMarketTime": now},
+                "OLD": {"bid": 2506.8, "ask": 2507.4, "regularMarketTime": now - 600},
+                "NONE": {"bid": 0, "ask": 0, "regularMarketTime": now}}[self.symbol]
+
+
+def test_yahoo_results_dates_are_indian_dates():
+    dates, errors = YahooProvider(ticker=FakeTicker).results_dates(["TCS", "BAD"])
+    assert dates == {"TCS": [dt.date(2026, 10, 8), dt.date(2027, 1, 9)]} and "no table" in errors["BAD"]
+
+
+def test_yahoo_quote_must_be_complete_and_fresh():
+    yahoo = YahooProvider(ticker=FakeTicker)
+    assert yahoo.quote("TCS") == {"bid": 2506.8, "ask": 2507.4}
+    assert yahoo.quote("OLD") is None and yahoo.quote("NONE") is None
+
+
 def test_yahoo_long_history_uses_a_start_date():
     seen = {}
 
