@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live signals</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div id="demo" class="demo" hidden>
+  <strong>DEMO DATA</strong>
+  <span>Invented stocks and prices. Move the demo clock:</span>
+  <span class="steps">
+    <button type="button" data-step="15min">+15 minutes</button>
+    <button type="button" data-step="evening">To 15:50</button>
+    <button type="button" data-step="next_day">Next day</button>
+    <button type="button" data-step="restart">Start again</button>
+  </span>
+</div>
+<header>
+  <div>
+    <h1>Live signals</h1>
+    <p id="status" class="quiet">Loading…</p>
+  </div>
+  <div class="alerts-box">
+    <button type="button" id="alerts-on">Turn on alerts</button>
+    <p class="quiet">Alerts work only while this page is open</p>
+  </div>
+</header>
+<p id="error" class="error" role="alert" hidden></p>
+<section id="recent" aria-live="polite" hidden></section>
+<nav aria-label="Views">
+  <button type="button" data-tab="signals" aria-pressed="true">Signals</button>
+  <button type="button" data-tab="intraday" aria-pressed="false">Intraday</button>
+  <button type="button" data-tab="plan" aria-pressed="false">Plan</button>
+  <button type="button" data-tab="trades" aria-pressed="false">My trades</button>
+  <button type="button" data-tab="record" aria-pressed="false">App record</button>
+</nav>
+<main>
+  <section id="signals">
+    <div id="rows"></div>
+    <div class="notes quiet">
+      <p>Past record: “Replay” runs these same rules over earlier daily candles, after charges. “App” counts signals this app has closed. 1R is the amount a trade plans to lose at its stop-loss.</p>
+      <p id="limits"></p>
+    </div>
+    <details id="watch">
+      <summary>Edit watchlist</summary>
+      <form id="watch-form">
+        <label for="watch-text">NSE symbols, separated by commas or new lines (up to 25)</label>
+        <textarea id="watch-text" rows="4" autocapitalize="characters" spellcheck="false"></textarea>
+        <button type="submit">Save watchlist</button>
+        <p id="watch-msg" role="status"></p>
+      </form>
+    </details>
+  </section>
+  <section id="intraday" hidden>
+    <p id="i-off" hidden></p>
+    <div id="i-on">
+      <p id="i-practice" class="warning"></p>
+      <p>Buy only between 09:30 and 14:30. Choose <strong>Intraday</strong> in Groww, place the stop-loss right after you buy, and sell everything by 15:05.</p>
+      <div id="i-rows"></div>
+      <div class="notes quiet">
+        <p>Buy level: the highest price of the first 15 minutes. A signal needs a completed 5-minute candle to close above it, above the day’s average price, with at least 1.5 times the usual volume. The stop-loss is the middle of those 15 minutes and the target is 2 times the risk. Each stock gets one signal a day, for up to 5 minutes after the breakout.</p>
+        <p>Past record: “Replay” runs these same rules over about 8 weeks of 5-minute candles, after charges. “App” counts signals this app has closed.</p>
+      </div>
+      <div id="i-trades"></div>
+      <div id="i-record"></div>
+    </div>
+  </section>
+  <section id="plan" hidden></section>
+  <section id="trades" hidden></section>
+  <section id="record" hidden></section>
+</main>
+<footer>Rule-based signals, not investment advice.</footer>
+<dialog id="stock" aria-labelledby="stock-name">
+  <div class="dialog-head">
+    <div><h2 id="stock-name"></h2><p id="stock-price" class="quiet"></p></div>
+    <button type="button" id="stock-close">Close</button>
+  </div>
+  <div id="stock-action"></div>
+  <div id="stock-card"></div>
+  <div id="stock-form"></div>
+  <div class="chart-head">
+    <button type="button" data-chart="daily" aria-pressed="true">Daily</button>
+    <button type="button" data-chart="five_minute" aria-pressed="false">5 minutes</button>
+  </div>
+  <div id="chart" class="chart"></div>
+</dialog>
+<script src="/app.js"></script>
+</body>
+</html>

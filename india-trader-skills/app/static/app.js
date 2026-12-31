@@ -1,0 +1,461 @@
+'use strict';
+{
+const $ = (id) => document.getElementById(id);
+let state = null, lastGood = 0, openSymbol = null, openMode = 'swing', chartKind = 'daily', chartData = null, timer = null;
+
+/* ---------------------------------------------------------------- small helpers */
+// Everything reaches the page as text nodes, never as markup.
+function h(tag, props, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'class') el.className = v;
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const kid of kids.flat()) if (kid !== null && kid !== undefined && kid !== false) el.append(kid);
+  return el;
+}
+const nf = (d) => new Intl.NumberFormat('en-IN', { minimumFractionDigits: d, maximumFractionDigits: d });
+const nf2 = nf(2), nf0 = nf(0);
+const inr = (v, d = 2) => (v === null || v === undefined ? '' : (v < 0 ? '−₹' : '₹') + (d ? nf2 : nf0).format(Math.abs(v)));
+const signed = (v) => (v > 0 ? '+' : '') + inr(v);
+const rr = (v) => (v === null || v === undefined ? 'n/a' : (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v).toFixed(2) + 'R');
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+// Server times are already India time, so the text is read directly and never shifted to the computer's zone.
+const hm = (iso) => iso.slice(11, 16);
+const day = (iso) => `${+iso.slice(8, 10)} ${MONTHS[+iso.slice(5, 7) - 1]}`;
+const dayYear = (iso) => `${day(iso)} ${iso.slice(0, 4)}`;
+const today = () => state.now.slice(0, 10);
+const when = (iso) => (iso.slice(0, 10) === today() ? hm(iso) : `${day(iso)}, ${hm(iso)}`);
+const exitBy = (x) => (x.exit_by ? dayYear(x.exit_by) + (x.exit_by_confirmed ? '' : ' (unconfirmed)') : '');
+const exitByMode = (x, mode) => (mode !== 'intraday' ? exitBy(x) : !x.exit_by ? '' : x.exit_by === today() ? '15:05 today' : `15:05, ${day(x.exit_by)}`);
+// Swing and intraday have the same rows and buttons but separate signals and trades.
+const book = (mode) => (mode === 'intraday' ? state.intraday : state);
+function ago(min) {
+  if (min < 60) return `${min} min old`;
+  if (min < 1440) return `${Math.floor(min / 60)} h ${min % 60} min old`;
+  return `${Math.floor(min / 1440)} days old`;
+}
+const priceAge = (p) => `Price as of ${p.as_of.slice(0, 10) === today() ? '' : day(p.as_of) + ', '}${hm(p.as_of)} IST (${ago(p.age_min)})`;
+const sub = (text, cls) => (text ? h('span', { class: 'sub' + (cls ? ' ' + cls : '') }, text) : null);
+const tag = (action) => h('span', { class: 'tag ' + action.split(' ')[0] }, action);
+
+async function post(path, body) {
+  const res = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error);
+  return data.result;
+}
+
+/* ---------------------------------------------------------------- tables */
+// columns: [heading, cell(row) -> node | string | array, class]
+function table(columns, rows, opts = {}) {
+  return h('div', { class: 'scroll' }, h('table', { class: 'stack' },
+    h('thead', null, h('tr', null, columns.map((c) => h('th', { scope: 'col' }, c[0])))),
+    h('tbody', null, rows.map((r) => h('tr', opts.click ? { class: 'click', onclick: (e) => { if (!e.target.closest('button')) opts.click(r); } } : null,
+      columns.map(([label, cell, cls]) => h('td', { 'data-l': label, class: cls }, cell(r))))))));
+}
+
+function pastRecord(p) {
+  const one = (name, count, wins, avg) => `${name}: ${count} trade${count === 1 ? '' : 's'}, ${Math.round(100 * wins / count)}% won, avg ${rr(avg)}`;
+  const replay = p.replay && p.replay.trades ? one('Replay', p.replay.trades, p.replay.wins, p.replay.avg_r) : 'Replay: no trades';
+  const live = p.live.count ? one('App', p.live.count, p.live.wins, p.live.avg_r) : 'App: none closed yet';
+  return [replay, sub(live)];
+}
+function pastIntraday(p) {
+  const one = (name, count, wins, net) => `${name}: ${count} trade${count === 1 ? '' : 's'}, ${Math.round(100 * wins / count)}% won, ${signed(net)}`;
+  const replay = !p.replay ? 'Replay: waiting for past prices' : p.replay.trades ? one('Replay', p.replay.trades, p.replay.wins, p.replay.net) : 'Replay: no trades';
+  return [replay, sub(p.live.count ? one('App', p.live.count, p.live.wins, p.live.net) : 'App: none closed yet')];
+}
+const lossCell = (l) => (l ? [inr(l.total), sub(`incl. ${inr(l.charges)} charges`)] : '');
+
+function rowsTable(rows, mode = 'swing') {
+  const intraday = mode === 'intraday', guess = (r) => sub(r.estimate && 'estimate');
+  return table([
+    ['Action', (r) => [tag(r.action), practice(r, mode), sub(r.reason),
+      r.card && h('button', { type: 'button', class: 'small', onclick: () => openStock(r.symbol, false, mode) }, 'Trade card'),
+      r.trade_id && h('button', { type: 'button', class: 'small', onclick: () => openStock(r.symbol, true, mode) }, 'I sold')], 'act'],
+    ['Stock', (r) => [h('button', { type: 'button', class: 'link', onclick: () => openStock(r.symbol, false, mode) }, r.symbol), sub(r.error, 'bad')]],
+    ['Price', (r) => (r.price ? [inr(r.price.value), sub(priceAge(r.price)), sub(r.price.label)] : 'No price')],
+    ['Buy level', (r) => inr(r.level)],
+    ['Entry time', (r) => (!r.entry_time ? '' : r.trade_id ? [`Bought ${when(r.entry_time)}`, sub(`at ${inr(r.entry)}`)]
+      : [`${intraday ? 'Broke out' : 'Crossed'} ${when(r.entry_time)}`, sub(r.detected_at && `Detected ${when(r.detected_at)}`), sub(r.entry && `Entry ${inr(r.entry)}`)])],
+    ['Stop-loss', (r) => inr(r.stop)],
+    ['Target', (r) => [r.trade_id && r.target === null ? 'None' : inr(r.target), guess(r)]],
+    ['Exit by', (r) => exitByMode(r, mode)],
+    ['Exit time and reason', (r) => (r.exit_time ? [`${when(r.exit_time)} at ${inr(r.exit_price)}`, sub(r.exit_reason)] : '')],
+    ['Qty', (r) => [r.qty === null ? '' : String(r.qty), guess(r)]],
+    ['Max loss', (r) => lossCell(r.max_loss)],
+    ...(intraday ? [['Profit at target', (r) => (r.target_profit ? [signed(r.target_profit.total), sub(`after ${inr(r.target_profit.charges)} charges`)] : '')]] : []),
+    ['Past record', (r) => (intraday ? pastIntraday(r.past) : pastRecord(r.past)), 'wide'],
+  ], rows, { click: (r) => openStock(r.symbol, false, mode) });
+}
+
+const practice = (r, mode) => (mode === 'intraday' && r.action === 'BUY SIGNAL' ? h('span', { class: 'tag PRACTICE' }, 'PRACTICE') : null);
+
+function stats(items) { return h('div', { class: 'stats' }, items.map(([k, v]) => h('div', null, h('b', null, v), k))); }
+const summaryStats = (s, first) => stats([[first, String(s.count)], ['Win rate', s.count ? `${s.win_rate}%` : 'n/a'],
+  ['Average R, after charges', rr(s.avg_r)], ['Total after charges', s.count ? signed(s.net) : inr(0)]]);
+const resultCell = (r) => (r ? [signed(r.net), sub(`${rr(r.r)}, after ${inr(r.charges)} charges`)] : '');
+
+/* ---------------------------------------------------------------- views */
+function drawPlan(p) {
+  const box = $('plan');
+  if (!p) return box.replaceChildren(h('p', null, 'No plan yet.'));
+  const waiting = p.left_out.filter((x) => x.problem);
+  box.replaceChildren(
+    h('h2', null, `${p.title}: ${dayYear(p.day)}`),
+    h('p', { class: 'quiet' }, `Built from the completed daily candles of ${dayYear(p.built_from)}. ` +
+      (p.upcoming ? 'Buy only if the price reaches the buy level on the day.' : "The next plan is ready after 15:45 IST.")),
+    p.settling ? h('p', { class: 'warning' }, 'Official closing prices can still change until 16:15. Check this plan again after that.') : '',
+    waiting.length ? h('p', { class: 'warning' }, `Missing prices for ${waiting.map((x) => x.symbol).join(', ')}: ${waiting[0].reason}`) : '',
+    p.rows.length ? table([
+      ['Stock', (r) => h('button', { type: 'button', class: 'link', onclick: () => openStock(r.symbol) }, r.symbol)],
+      ['Last close', (r) => inr(r.last_close)],
+      ['Buy level', (r) => [inr(r.level), sub(`${r.away_pct}% above the last close`)]],
+      ['Highest price to pay', (r) => inr(r.max_price)],
+      ['Planned stop', (r) => inr(r.stop)],
+      ['Target', (r) => inr(r.target)],
+      ['Qty', (r) => String(r.qty)],
+      ['Max loss', (r) => lossCell(r.max_loss)],
+      ['Exit by', exitBy],
+      ['Skip if it opens above', (r) => inr(r.skip_above)],
+    ], p.rows) : h('p', null, 'No stock on the watchlist fits the rules for this day.'),
+    p.left_out.length ? h('div', null, h('h3', null, 'Not in this plan'),
+      h('ul', null, p.left_out.map((x) => h('li', null, `${x.symbol}: ${x.reason}`)))) : '');
+}
+
+function removeTrade(t, mode) {
+  if (!confirm(`Remove this ${t.symbol} trade from your records? Use this only for an entry made by mistake.`)) return;
+  post('/api/remove-trade', { mode, trade_id: t.id }).then(load, (e) => alert(e.message));
+}
+function drawTrades(t, box, mode) {
+  const intraday = mode === 'intraday';
+  const remove = ['', (r) => h('button', { type: 'button', class: 'small', onclick: () => removeTrade(r, mode) }, 'Remove')];
+  const bought = ['Bought', (r) => [`${r.qty} at ${inr(r.buy_price)}`, sub(`${day(r.buy_time)}, ${hm(r.buy_time)}`)]];
+  box.replaceChildren(
+    h('h2', null, intraday ? 'My intraday trades' : 'My trades'),
+    h('p', { class: 'quiet' }, 'Only trades you recorded with “I bought”. Charges are estimated from Groww’s rates.'),
+    summaryStats(t.summary, 'Closed trades'),
+    h('h3', null, 'Open positions'),
+    t.open.length ? table([
+      ['Stock', (r) => [h('strong', null, r.symbol), r.alert_reason ? tag('SELL IN GROWW') : null, sub(r.alert_reason && `${r.alert_reason}: ${inr(r.alert_price)} at ${when(r.alert_time)}`), sub(r.paused)]],
+      bought,
+      ['Price', (r) => (r.price ? [inr(r.price.value), sub(priceAge(r.price)), sub(r.price.label)] : 'No price')],
+      ['If sold at this price', (r) => resultCell(r.if_sold_now)],
+      ['Stop-loss', (r) => inr(r.stop)], ['Target', (r) => (r.target === null ? 'None' : inr(r.target))],
+      ['Max loss', (r) => lossCell(r.max_loss)], ['Exit by', (r) => (intraday ? exitByMode(r, mode) : dayYear(r.exit_by))],
+      ['', (r) => h('button', { type: 'button', class: 'small', onclick: () => openStock(r.symbol, true, mode) }, 'I sold')], remove,
+    ], t.open) : h('p', null, 'None. Use “I bought” on a trade card after you buy in Groww.'),
+    h('h3', null, 'Closed trades'),
+    t.closed.length ? table([
+      ['Stock', (r) => h('strong', null, r.symbol)], bought,
+      ['Sold', (r) => [inr(r.sell_price), sub(`${day(r.sell_time)}, ${hm(r.sell_time)}`)]],
+      ['Before charges', (r) => signed(r.result.gross)], ['Profit or loss', (r) => resultCell(r.result)], remove,
+    ], t.closed) : h('p', null, 'None yet.'));
+}
+
+function drawRecord(rec, box, mode) {
+  const intraday = mode === 'intraday';
+  const names = { OPEN: 'Open', CLOSED: 'Closed', VOID: 'Cancelled' };
+  box.replaceChildren(
+    h('h2', null, intraday ? 'Intraday app record' : 'App record'),
+    h('p', { class: 'quiet' }, 'Every signal the app saved, as if each was bought at its entry price. This is separate from your own trades.'),
+    summaryStats(rec.summary, 'Closed signals'),
+    rec.signals.length ? table([
+      ['Stock', (r) => [h('strong', null, r.symbol), sub(r.skipped ? 'You skipped it' : '')]],
+      ['Status', (r) => names[r.status]],
+      [intraday ? 'Broke out' : 'Crossed', (r) => [`${day(r.entry_time)}, ${hm(r.entry_time)}`, sub(`Detected ${day(r.detected_at)}, ${hm(r.detected_at)}`)]],
+      ['Entry', (r) => inr(r.entry)], ['Stop-loss', (r) => inr(r.stop)], ['Target', (r) => inr(r.target)], ['Qty', (r) => String(r.qty)],
+      ['Exit', (r) => (r.exit_price === null ? sub(r.exit_reason) || '' : [`${inr(r.exit_price)}, ${day(r.exit_time)}, ${hm(r.exit_time)}`, sub(r.exit_reason)])],
+      ['Result', (r) => resultCell(r.result)],
+    ], rec.signals) : h('p', null, 'No signals yet.'));
+}
+
+function drawIntraday(s, loading) {
+  $('i-off').hidden = s.enabled;
+  $('i-on').hidden = !s.enabled;
+  if (!s.enabled) return $('i-off').replaceChildren(s.reason);
+  const p = s.replay;
+  $('i-practice').replaceChildren(h('strong', null, 'Practice only. '), 'Follow these signals on paper before you use real money. ' + (p && p.trades
+    ? `Over the last ${p.sessions} trading days on these ${p.stocks} stocks, the same rules made ${p.trades} trades, won ${Math.round(100 * p.wins / p.trades)}% and ${p.net < 0 ? 'lost' : 'made'} ${inr(Math.abs(p.net))} after charges.` : ''));
+  $('i-rows').replaceChildren(loading ? h('p', null, 'Getting the first prices…') : rowsTable(s.rows, 'intraday'));
+  $('i-rows').classList.remove('off');
+  drawTrades(s.trades, $('i-trades'), 'intraday'); drawRecord(s.record, $('i-record'), 'intraday');
+}
+
+const PHASES = { open: 'Market open', pre_open_order_entry: 'Opens at 09:15', pre_open_matching: 'Opens at 09:15',
+  closed_weekend: 'Market closed: weekend' };
+function draw() {
+  const s = state;
+  $('demo').hidden = !s.provider.demo;
+  const phase = s.market.phase === 'closed_holiday' ? `Market closed: ${s.market.holiday}` : PHASES[s.market.phase] || 'Market closed';
+  $('status').textContent = `${dayYear(s.now)}, ${hm(s.now)} IST. ${phase}. Prices: ${s.provider.label}.`;
+  $('error').hidden = !s.error;
+  $('error').textContent = s.error ? `Prices are not updating. ${s.error}` : '';
+  // A sell notice stays until the sale is recorded, however old it is, and goes away once it is.
+  const mustSell = (b, name) => {
+    const open = new Set(b.trades.open.filter((t) => t.alert_reason || t.paused).map((t) => t.symbol));
+    return b.alerts.filter((a) => a.kind !== 'BUY' && open.delete(a.symbol)).map((a) => ({ ...a, title: name + a.title }));
+  };
+  const recent = [...(s.intraday.enabled ? mustSell(s.intraday, 'Intraday: ') : []), ...mustSell(s, '')];
+  $('recent').hidden = !recent.length;
+  $('recent').replaceChildren(...recent.map((a) => h('p', { class: a.kind.toLowerCase() }, h('strong', null, `${a.title}. `), `${a.body} (Detected ${when(a.created)})`)));
+  $('rows').replaceChildren(s.loading ? h('p', null, 'Getting the first prices…') : rowsTable(s.rows));
+  $('rows').classList.remove('off');
+  $('limits').textContent = s.limits ? `Your limits: capital ${inr(s.limits.capital, 0)}, ${s.limits.risk_pct}% risk per trade, at most ${s.limits.position_pct}% in one stock.` : '';
+  $('watch').hidden = s.provider.demo;
+  if (document.activeElement !== $('watch-text') && !$('watch').open) $('watch-text').value = s.watchlist.join(', ');
+  drawPlan(s.plan); drawTrades(s.trades, $('trades'), 'swing'); drawRecord(s.record, $('record'), 'swing');
+  drawIntraday(s.intraday, s.loading);
+  const all = [...s.rows, ...(s.intraday.rows || [])];
+  const sells = all.filter((r) => r.action === 'SELL IN GROWW').length, buys = all.filter((r) => r.action === 'BUY SIGNAL').length;
+  document.title = sells ? `(${sells}) Sell in Groww` : buys ? `(${buys}) Buy signal` : 'Live signals';
+  if (openSymbol) drawStock();
+  notify();
+}
+
+/* ---------------------------------------------------------------- notifications */
+function notify() {
+  notifyBook('swing', state.provider.name, state.provider.demo ? 'DEMO: ' : '', 15);
+  if (state.intraday.enabled) notifyBook('intraday', state.provider.name + '-intraday', 'Intraday practice: ', 5);
+}
+function notifyBook(mode, name, prefix, buyMinutes) {
+  const alerts = book(mode).alerts, key = 'last-alert-' + name, ids = alerts.map((a) => a.id), top = Math.max(0, ...ids);
+  let last = localStorage.getItem(key);
+  if (last === null) { localStorage.setItem(key, top); return; }
+  last = +last > top ? 0 : +last;               // the demo was started again
+  const now = Date.parse(state.now);
+  for (const a of alerts.filter((x) => x.id > last).reverse()) {
+    if (a.kind === 'BUY' && now - Date.parse(a.created) > buyMinutes * 60e3) continue;
+    if ('Notification' in window && Notification.permission === 'granted') {
+      const n = new Notification(prefix + a.title, { body: a.body, tag: `${name}-${a.id}`, requireInteraction: a.kind === 'SELL' });
+      n.onclick = () => { window.focus(); openStock(a.symbol, false, mode); n.close(); };
+    }
+  }
+  localStorage.setItem(key, top);
+}
+function alertButton() {
+  const b = $('alerts-on'), p = 'Notification' in window ? Notification.permission : 'denied';
+  b.textContent = p === 'granted' ? 'Alerts are on' : p === 'denied' ? 'Alerts are blocked in this browser' : 'Turn on alerts';
+  b.disabled = p !== 'default';
+}
+$('alerts-on').onclick = () => Notification.requestPermission().then((p) => {
+  alertButton();
+  if (p === 'granted') new Notification('Alerts are on', { body: 'This is a test. Buy and sell alerts will look like this while the page is open.' });
+});
+
+/* ---------------------------------------------------------------- one stock */
+const row = () => book(openMode).rows.find((r) => r.symbol === openSymbol);
+function openStock(symbol, sell = false, mode = 'swing') {
+  if (!book(mode).rows.some((r) => r.symbol === symbol)) return;
+  if (openSymbol !== symbol || openMode !== mode) { chartData = null; $('chart').replaceChildren(); }
+  if (openMode !== mode) pickChart(mode === 'intraday' ? 'five_minute' : 'daily');
+  openSymbol = symbol; openMode = mode;
+  $('stock-form').replaceChildren();
+  drawStock();
+  if (!$('stock').open) $('stock').showModal();
+  if (sell && row().trade_id) sellForm();
+}
+$('stock').addEventListener('close', () => { openSymbol = null; $('stock-form').replaceChildren(); });
+$('stock-close').onclick = () => $('stock').close();
+
+const field = (label, value, note) => h('div', null, h('dt', null, label), h('dd', null, value, sub(note)));
+const PLACE_STOP = 'Check the live price in Groww. Place the stop-loss in Groww right after you buy.';
+const PLACE_INTRADAY = `Choose Intraday in Groww. ${PLACE_STOP} Sell by 15:05 even if neither the stop-loss nor the target is reached.`;
+function cardText(r) {
+  const c = r.card, intraday = openMode === 'intraday';
+  return [`${state.provider.demo ? 'DEMO DATA: ' : ''}${intraday ? 'INTRADAY PRACTICE: ' : ''}${r.symbol} (${r.action})`, `${intraday ? 'Entry' : 'Buy level'}: ${inr(c.buy_level)}`, `Highest price to pay: ${inr(c.max_price)}`,
+    `Stop-loss: ${inr(c.stop)}`, `Target: ${inr(c.target)}`, `Quantity: ${c.qty}`, `Max loss: ${inr(c.max_loss.total)} including charges`,
+    intraday && `Profit at target: ${inr(r.target_profit.total)} after charges`, `Exit by: ${exitByMode(c, openMode)}`, intraday ? PLACE_INTRADAY : PLACE_STOP].filter(Boolean).join('\n');
+}
+function drawStock() {
+  const r = row();
+  if (!r) return $('stock').close();
+  const intraday = openMode === 'intraday';
+  $('stock-name').textContent = r.symbol + (intraday ? ' (intraday)' : '');
+  $('stock-price').textContent = r.price ? `${inr(r.price.value)}. ${priceAge(r.price)}. ${r.price.label}` : 'No price';
+  const c = r.card, copy = h('button', { type: 'button', onclick: () => navigator.clipboard.writeText(cardText(r)).then(() => { copy.textContent = 'Copied'; }, () => { copy.textContent = 'Could not copy'; }) }, 'Copy');
+  const actions = h('div', { class: 'buttons' },
+    c && copy,
+    r.can_buy && h('button', { type: 'button', class: 'main', onclick: () => buyForm() }, 'I bought'),
+    r.can_skip && h('button', { type: 'button', onclick: () => post('/api/skipped', { mode: openMode, signal_id: r.signal_id }).then(load, showProblem) }, 'I skipped'),
+    r.trade_id && h('button', { type: 'button', class: 'main', onclick: () => sellForm() }, 'I sold'));
+  $('stock-action').replaceChildren(h('p', null, tag(r.action), practice(r, openMode), ' ', r.reason));
+  $('stock-card').replaceChildren(h('div', { class: 'card' },
+    h('strong', null, c ? 'Trade card' : 'Levels'),
+    c ? h('dl', null, field('Stock', r.symbol), intraday ? field('Product in Groww', 'Intraday') : '', field(intraday ? 'Entry' : 'Buy level', inr(c.buy_level)), field('Highest price to pay', inr(c.max_price)), field('Stop-loss', inr(c.stop)),
+      field('Target', inr(c.target)), field('Quantity', String(c.qty)), field('Max loss', inr(c.max_loss.total), `incl. ${inr(c.max_loss.charges)} charges`),
+      intraday ? field('Profit at target', signed(r.target_profit.total), `after ${inr(r.target_profit.charges)} charges`) : '', field('Exit by', exitByMode(c, openMode)))
+      : r.stop !== null ? h('dl', null, r.estimate ? field('Buy level', inr(r.level)) : field(r.trade_id ? 'You paid' : 'Entry', inr(r.entry)), field('Stop-loss', inr(r.stop)), field('Target', r.target === null ? 'None' : inr(r.target), r.estimate && 'estimate'), field('Exit by', exitByMode(r, openMode)))
+        : h('p', { class: 'quiet' }, 'No trade levels for this stock right now.'),
+    c && c.warning ? h('p', { class: 'warning' }, c.warning) : null,
+    c ? h('p', null, intraday ? PLACE_INTRADAY : PLACE_STOP) : null,
+    c ? h('p', { class: 'quiet' }, intraday ? 'A sudden fall can lose more than the max loss.' : 'A gap at the open can lose more than the max loss.') : null,
+    actions));
+  loadChart();
+}
+
+function showProblem(e) {
+  $('stock-form').querySelector('.problem')?.remove();
+  $('stock-form').prepend(h('p', { class: 'problem', role: 'alert' }, e.message));
+}
+const input = (id, label, props) => h('div', null, h('label', { for: id }, label), h('input', { id, required: true, ...props }));
+const nowLocal = () => state.now.slice(0, 16);
+function buyForm() {
+  const r = row(), out = h('div'), signal = r.signal_id;
+  const mode = openMode, read = () => ({ mode, symbol: r.symbol, signal_id: signal, price: $('f-price').value, qty: $('f-qty').value, time: $('f-time').value });
+  const check = () => post('/api/bought', read()).then((x) => {
+    $('stock-form').querySelector('.problem')?.remove();
+    out.replaceChildren(
+      x.warnings.map((w) => h('p', { class: 'warning' }, w)).reduce((d, w) => (d.append(w), d), h('div')),
+      h('dl', null, field('Stop-loss (unchanged)', inr(x.stop)), field('Your target', x.target === null ? 'None' : inr(x.target)),
+        field('Risk per share', inr(x.risk_per_share)), field('Max loss', x.max_loss ? inr(x.max_loss.total) : 'n/a', x.max_loss && `incl. ${inr(x.max_loss.charges)} charges`), field('Exit by', exitByMode(x, mode))),
+      h('button', { type: 'button', class: 'main', onclick: () => post('/api/bought', { ...body, save: true }).then(() => { $('stock-form').replaceChildren(h('p', { role: 'status' }, 'Saved. Place the stop-loss in Groww now if you have not already.')); return load(); }).catch(showProblem) }, x.warnings.length ? 'Save anyway' : 'Save trade'));
+    const body = read();
+  }, (e) => { out.replaceChildren(); showProblem(e); });
+  const form = h('form', { class: 'card', onsubmit: (e) => { e.preventDefault(); check(); }, oninput: () => out.replaceChildren() },
+    h('strong', null, `I bought ${r.symbol}`),
+    h('div', { class: 'fields' }, input('f-price', 'Price you paid', { type: 'number', step: '0.01', min: '0.01', inputmode: 'decimal' }),
+      input('f-qty', 'Quantity', { type: 'number', step: '1', min: '1', inputmode: 'numeric', value: r.qty || '' }),
+      input('f-time', 'Time (India)', { type: 'datetime-local', value: nowLocal() })),
+    h('button', { type: 'submit' }, 'Work out my levels'), out);
+  $('stock-form').replaceChildren(form);
+  $('f-price').focus();
+}
+function sellForm() {
+  const r = row(), mode = openMode;
+  const form = h('form', { class: 'card', onsubmit: (e) => {
+    e.preventDefault();
+    post('/api/sold', { mode, trade_id: r.trade_id, price: $('f-price').value, time: $('f-time').value }).then((x) => {
+      $('stock-form').replaceChildren(h('div', { class: 'card', role: 'status' }, h('strong', null, `${x.net >= 0 ? 'Profit' : 'Loss'} after charges: ${signed(x.net)}`),
+        h('dl', null, field('Before charges', signed(x.gross)), field('Groww charges', inr(x.charges), x.same_day ? 'Same-day sale, so intraday rates' : 'Delivery rates'), field('In R', rr(x.r))),
+        h('p', { class: 'quiet' }, 'Estimated from Groww’s rates. Your contract note is final. Cancel any stop-loss order still open in Groww.')));
+      return load();
+    }).catch(showProblem);
+  } },
+  h('strong', null, `I sold all ${r.qty} ${r.symbol}`),
+  h('div', { class: 'fields' }, input('f-price', 'Price you got', { type: 'number', step: '0.01', min: '0.01', inputmode: 'decimal' }), input('f-time', 'Time (India)', { type: 'datetime-local', value: nowLocal() })),
+  h('button', { type: 'submit', class: 'main' }, 'Save sale'));
+  $('stock-form').replaceChildren(form);
+  $('f-price').focus();
+}
+
+/* ---------------------------------------------------------------- candle chart */
+const NS = 'http://www.w3.org/2000/svg';
+function svg(tagName, attrs, text) {
+  const el = document.createElementNS(NS, tagName);
+  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+  if (text !== undefined) el.textContent = text;
+  return el;
+}
+function loadChart() {
+  const symbol = openSymbol, mode = openMode;
+  fetch(`/api/chart?symbol=${encodeURIComponent(symbol)}&mode=${mode}`).then((r) => r.json()).then((d) => {
+    if (openSymbol === symbol && openMode === mode && !d.error) { chartData = d; drawChart(); }
+  }, () => {});
+}
+function pickChart(kind) {
+  chartKind = kind;
+  document.querySelectorAll('[data-chart]').forEach((x) => x.setAttribute('aria-pressed', x.dataset.chart === kind));
+}
+document.querySelectorAll('[data-chart]').forEach((b) => { b.onclick = () => { pickChart(b.dataset.chart); drawChart(); }; });
+
+function drawChart() {
+  const box = $('chart'), r = openSymbol && row();
+  if (!chartData || !r) return;
+  const W = box.clientWidth, H = Math.min(360, Math.max(260, W * 0.55)), right = 74, bottom = 24, top = 12;
+  const all = chartData[chartKind], bars = all.slice(-Math.max(20, Math.floor((W - right) / 7)));
+  if (!bars.length) return box.replaceChildren(h('p', { class: 'quiet' }, 'No candles to show yet.'));
+  const lines = [['Target', r.target, 'target'], [r.trade_id ? 'You paid' : r.entry_time ? 'Entry' : 'Buy level', r.entry ?? r.level, 'entry'], ['Stop', r.stop, 'stop']].filter((l) => l[1]);
+  const lo = Math.min(...bars.map((b) => b.low), ...lines.map((l) => l[1])), hi = Math.max(...bars.map((b) => b.high), ...lines.map((l) => l[1]));
+  const pad = (hi - lo) * 0.05 || 1, y = (v) => top + (hi + pad - v) / (hi - lo + 2 * pad) * (H - top - bottom);
+  const step = (W - right) / bars.length, x = (i) => (i + 0.5) * step, bw = Math.max(2, Math.min(12, step - 2));
+  const label = (b) => (chartKind === 'daily' ? day(b.t) + (b.forming ? ' (today so far)' : '') : `${day(b.t)}, ${hm(b.t)}`);
+  const s = svg('svg', { viewBox: `0 0 ${W} ${H}`, height: H, role: 'img', 'aria-label': `${r.symbol} candle chart. ${lines.map((l) => `${l[0]} ${inr(l[1])}`).join(', ')}` });
+  for (let i = 0; i <= 3; i++) {
+    const v = lo + (hi - lo) * i / 3;
+    s.append(svg('line', { class: 'grid', x1: 0, x2: W - right, y1: y(v), y2: y(v) }));
+    if (!lines.some((l) => Math.abs(y(l[1]) - y(v)) < 30)) s.append(svg('text', { x: W - right + 6, y: y(v) + 4 }, nf2.format(v)));
+  }
+  const ticks = Math.max(2, Math.floor((W - right) / 130));
+  for (let i = 0; i < ticks; i++) {
+    const at = Math.floor((i + 0.5) * bars.length / ticks), b = bars[at];
+    s.append(svg('text', { x: x(at), y: H - 6, 'text-anchor': 'middle' }, chartKind === 'daily' ? day(b.t) : hm(b.t)));
+  }
+  bars.forEach((b, i) => {
+    const cls = b.close >= b.open ? 'up' : 'down', yo = y(Math.max(b.open, b.close)), yc = y(Math.min(b.open, b.close));
+    s.append(svg('line', { class: cls, x1: x(i), x2: x(i), y1: y(b.high), y2: y(b.low) }), svg('rect', { class: cls, x: x(i) - bw / 2, y: yo, width: bw, height: Math.max(1, yc - yo) }));
+  });
+  // Level labels sit in the right margin, pushed apart when two levels are close.
+  let lastY = -99;
+  for (const [name, v, cls] of lines) {
+    const ty = Math.max(y(v), lastY + 28);
+    lastY = ty;
+    s.append(svg('line', { class: cls, x1: 0, x2: W - right, y1: y(v), y2: y(v) }), svg('text', { class: 'level', x: W - right + 6, y: ty - 2 }, name), svg('text', { class: 'level', x: W - right + 6, y: ty + 12 }, nf2.format(v)));
+  }
+  const cross = svg('line', { class: 'cross', y1: top, y2: H - bottom, x1: -9, x2: -9 }), read = h('p', { class: 'read' });
+  const show = (i) => {
+    const b = bars[i];
+    cross.setAttribute('x1', x(i)); cross.setAttribute('x2', x(i));
+    read.textContent = `${label(b)}: open ${nf2.format(b.open)}, high ${nf2.format(b.high)}, low ${nf2.format(b.low)}, close ${nf2.format(b.close)}`;
+  };
+  let at = bars.length - 1;
+  s.append(cross);
+  s.addEventListener('pointermove', (e) => { at = Math.max(0, Math.min(bars.length - 1, Math.floor((e.clientX - s.getBoundingClientRect().left) / step))); show(at); });
+  s.setAttribute('tabindex', '0');
+  s.addEventListener('keydown', (e) => { const d = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (d) { e.preventDefault(); at = Math.max(0, Math.min(bars.length - 1, at + d)); show(at); } });
+  const focused = box.contains(document.activeElement);
+  box.replaceChildren(read, s, h('p', { class: 'quiet' }, 'Hollow green candles closed higher; filled red candles closed lower.'));
+  show(at); cross.setAttribute('x1', -9); cross.setAttribute('x2', -9);
+  if (focused) s.focus();
+}
+const resized = new ResizeObserver(() => { if (openSymbol) drawChart(); });
+resized.observe($('stock'));
+
+/* ---------------------------------------------------------------- page */
+function showTab(name) {
+  document.querySelectorAll('[data-tab]').forEach((x) => { x.setAttribute('aria-pressed', x.dataset.tab === name); $(x.dataset.tab).hidden = x.dataset.tab !== name; });
+}
+document.querySelectorAll('[data-tab]').forEach((b) => { b.onclick = () => { showTab(b.dataset.tab); history.replaceState(null, '', '#' + b.dataset.tab); }; });
+if (document.querySelector(`[data-tab="${CSS.escape(location.hash.slice(1))}"]`)) showTab(location.hash.slice(1));
+document.querySelectorAll('[data-step]').forEach((b) => { b.onclick = () => post('/api/demo', { step: b.dataset.step }).then(load, (e) => alert(e.message)); });
+$('watch-form').onsubmit = (e) => {
+  e.preventDefault();
+  const symbols = $('watch-text').value.split(/[\s,]+/).filter(Boolean);
+  post('/api/watchlist', { symbols }).then((list) => { $('watch-msg').textContent = `Saved ${list.length} stocks. New ones get prices within a minute.`; $('watch-text').value = list.join(', '); return load(); })
+    .catch((err) => { $('watch-msg').textContent = err.message; });
+};
+
+function lost() {
+  $('error').hidden = false;
+  $('error').textContent = 'The app is not answering, so nothing on this page is updating. Check that it is still running in the terminal.';
+  if (!state || Date.now() - lastGood < 30e3) return;
+  // Old rows must not keep inviting a purchase.
+  for (const r of [...state.rows, ...(state.intraday.rows || [])]) if (r.action === 'BUY SIGNAL') { r.action = 'STALE'; r.reason = 'The app stopped updating'; r.card = null; }
+  $('rows').replaceChildren(rowsTable(state.rows));
+  $('rows').classList.add('off');
+  if (state.intraday.enabled) $('i-rows').replaceChildren(rowsTable(state.intraday.rows, 'intraday'));
+  $('i-rows').classList.add('off');
+  if (openSymbol) drawStock();
+}
+async function load() {
+  clearTimeout(timer);
+  try {
+    const res = await fetch('/api/state');
+    if (!res.ok) throw new Error('state');
+    state = await res.json();
+    lastGood = Date.now();
+    draw();
+  } catch (e) {
+    console.error(e);
+    lost();
+  }
+  clearTimeout(timer);
+  timer = setTimeout(load, state && (state.provider.demo || state.loading) ? 3000 : 15000);
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
+alertButton();
+load();
+}

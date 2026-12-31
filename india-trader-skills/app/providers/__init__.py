@@ -1,0 +1,55 @@
+"""Price providers behind one interface. A provider only reads prices.
+
+Exactly one is chosen at start-up by DATA_PROVIDER. Nothing here falls back to another one.
+"""
+from __future__ import annotations
+
+import abc
+import datetime as dt
+
+NAMES = ("yahoo", "demo")
+
+
+class ProviderError(RuntimeError):
+    """Prices could not be read. Shown on screen as it is."""
+
+
+class RateLimited(ProviderError):
+    """The provider asked us to slow down (HTTP 429)."""
+
+
+class Provider(abc.ABC):
+    name = "base"
+    label = "Base"
+    max_delay = dt.timedelta(minutes=20)     # how late a candle can arrive
+    intraday_off: str | None = "Intraday is not available with these prices."     # None: intraday works
+    demo = False
+
+    @abc.abstractmethod
+    def now(self) -> dt.datetime:
+        """Current time in IST. Only the demo provider has a clock of its own."""
+
+    @abc.abstractmethod
+    def daily(self, symbols: list[str]) -> tuple[dict[str, list[dict]], dict[str, str]]:
+        """({symbol: daily candles, oldest first}, {symbol: error}) as one batch."""
+
+    @abc.abstractmethod
+    def five_minute(self, symbols: list[str], days: int = 5) -> tuple[dict[str, list[dict]], dict[str, str]]:
+        """({symbol: 5-minute candles, oldest first}, {symbol: error}) as one batch."""
+
+    def one_minute(self, symbols: list[str]) -> tuple[dict[str, list[dict]], dict[str, str]]:
+        """The latest session's 1-minute candles in the same form. Needed only when intraday works."""
+        raise ProviderError(f"{self.label} has no 1-minute prices")
+
+
+def get_provider(name: str, **kw) -> Provider:
+    key = (name or "yahoo").strip().lower()
+    if key == "yahoo":
+        from .yahoo import YahooProvider
+        return YahooProvider(**kw)
+    if key == "demo":
+        from .demo import DemoProvider
+        return DemoProvider(**kw)
+    if key == "angelone":
+        raise ProviderError("DATA_PROVIDER=angelone is not built yet. Use yahoo or demo.")
+    raise ProviderError(f"Unknown DATA_PROVIDER {name!r}. Use one of: {', '.join(NAMES)}.")

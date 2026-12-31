@@ -1,0 +1,6 @@
+# The core library and every skill script are stdlib-only (Python 3.10+).
+# Optional extras:
+#   yfinance   - zero-cost read-only prices (.NS / .BO); the Live Signals app needs it
+#   pytest     - to run the test suite
+yfinance>=0.2.40
+pytest>=8
