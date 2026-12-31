@@ -6,7 +6,7 @@ import datetime as dt
 from app import rules
 from app.engine import Engine
 from app.intraday import IntradayEngine
-from app.providers import Provider
+from app.providers import Provider, ProviderError
 from app.store import Store
 from shared.india_constants import IST
 from shared.market_calendar import next_trading_day, previous_trading_day
@@ -42,7 +42,7 @@ class FakeProvider(Provider):
 
     def __init__(self, now):
         self.time, self.daily_data, self.five, self.ones, self.fail = now, {}, {}, {}, None
-        self.errors, self.calls = {}, []
+        self.errors, self.calls, self.results, self.quotes = {}, [], None, None
 
     def now(self):
         return self.time
@@ -59,6 +59,18 @@ class FakeProvider(Provider):
             raise self.fail
         got = {s: [c for c in self.five.get(s, []) if c["t"] <= self.time] for s in symbols}
         return {s: c for s, c in got.items() if c}, {s: e for s, e in self.errors.items() if s in symbols}
+
+    def results_dates(self, symbols):
+        self.calls.append(("results", tuple(symbols)))
+        if self.results is None:
+            raise ProviderError("Yahoo request failed")
+        return {s: d for s, d in self.results.items() if s in symbols}, {}
+
+    def quote(self, symbol):
+        self.calls.append(("quote", symbol))
+        if self.quotes is None:
+            raise ProviderError("Yahoo request failed")
+        return self.quotes.get(symbol)
 
     def one_minute(self, symbols):
         """Today's candles from `ones` if a test sets them, else the 5-minute ones as they are."""
@@ -99,6 +111,14 @@ class Rig:
 
 class DayRig(Rig):
     with_intraday = True
+
+    def __init__(self, now=None, store=None, symbols=("TCS",)):
+        super().__init__(now, store, symbols)
+        for days in self.provider.daily_data.values():       # 500 crore a day, moving about 2%
+            for b in days:
+                b.update(volume=5e6, low=b["close"] - 15)
+        self.provider.results = {s: [DAY + dt.timedelta(days=30)] for s in symbols}
+        self.provider.quotes = {s: {"bid": 1005.9, "ask": 1006.0} for s in symbols}
 
     def row(self, symbol="TCS") -> dict:
         return next(r for r in self.engine.state()["intraday"]["rows"] if r["symbol"] == symbol)

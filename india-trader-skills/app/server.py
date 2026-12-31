@@ -84,6 +84,7 @@ ACTIONS = {
     "/api/skipped": lambda e, b: e.skipped(_whole(b, "signal_id", "signal")),
     "/api/sold": lambda e, b: e.sold(_whole(b, "trade_id", "trade"), _number(b, "price", "price"), _time(b)),
     "/api/remove-trade": lambda e, b: e.remove_trade(_whole(b, "trade_id", "trade")),
+    "/api/stop-placed": lambda e, b: e.stop_placed(_whole(b, "trade_id", "trade")),
     "/api/watchlist": lambda e, b: e.set_watchlist(b.get("symbols")),
     "/api/demo": lambda e, b: e.demo_step(str(b.get("step"))),
 }

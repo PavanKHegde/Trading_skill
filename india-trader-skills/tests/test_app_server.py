@@ -67,6 +67,8 @@ def test_intraday_buttons_use_their_own_book(day_site):
     assert day_site("POST", "/api/bought", buy)[1]["result"]["target"] == 1019.5
     state = day_site("GET", "/api/state")[1]
     assert len(state["intraday"]["trades"]["open"]) == 1 and state["trades"]["open"] == []
+    assert day_site("POST", "/api/stop-placed", {"trade_id": 1})[0] == 400
+    assert day_site("POST", "/api/stop-placed", {"mode": "intraday", "trade_id": 1})[0] == 200
     sale = {"trade_id": 1, "price": 1010, "time": "2026-12-10T09:40"}
     assert day_site("POST", "/api/sold", sale)[0] == 400                      # swing has no such trade
     assert day_site("POST", "/api/sold", {**sale, "mode": "intraday"})[0] == 200

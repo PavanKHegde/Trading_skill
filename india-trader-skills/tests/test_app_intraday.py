@@ -10,14 +10,19 @@ from app.intraday import IntradayEngine
 from app.providers import ProviderError
 from app.store import Store
 from shared import charges_calc
-from tests.app_helpers import CFG, DAY, DayRig, Rig, after, at, candle
+from shared.workspace import DEFAULT_CONFIG
+from tests import app_helpers
+from tests.app_helpers import DAY, DayRig, Rig, after, at, candle
+
+CFG = {**DEFAULT_CONFIG, **app_helpers.CFG}
 
 
 def bar(hhmm, o, h, lo, c, volume=1000.0, day=DAY):
     return {**candle(hhmm, o, h, lo, c, day), "volume": volume}
 
 
-# 09:15-09:30 spans 996 to 1004, so the buy level is 1004 and the stop-loss 1000.
+# 09:15-09:30 spans 996 to 1004, so the stop-loss is 1000. Below 1005.50 a trade would risk more than it can
+# earn after charges, so that is the buy level.
 RANGE = [bar("09:15", 1000, 1004, 996, 1000), bar("09:20", 1000, 1003, 997, 1001), bar("09:25", 1001, 1003, 999, 1002)]
 QUIET = bar("09:30", 1002, 1003, 1001, 1003)
 BREAK = bar("09:35", 1003, 1006.5, 1002, 1006, 2000)
@@ -40,8 +45,8 @@ def owned(*more) -> DayRig:
 
 # ------------------------------------------------------------------ rules
 def test_breakout_entry_and_levels():
-    found = ir.scan(MORNING)
-    assert found["range"] == {"high": 1004, "low": 996, "middle": 1000}
+    found = ir.scan(MORNING, CFG)
+    assert found["range"] == {"high": 1004, "low": 996, "middle": 1000} and found["level"] == 1005.5
     assert found["entry"] == {"t": at("09:40"), "price": 1006} and found["problem"] is None
     assert ir.levels(1006, 1000) == {"entry": 1006, "stop": 1000, "risk": 6, "target": 1018, "max_price": 1007.5}
 
@@ -50,24 +55,24 @@ def test_breakout_entry_and_levels():
     ([*RANGE, QUIET, {**BREAK, "volume": 1499.0}], "too few shares"),
     ([*RANGE, QUIET, bar("09:35", 1003, 1009, 1002, 1008.05, 2000)], "too far"),
     ([*RANGE, bar("09:30", 1002, 1040, 1001, 1003, 90000), BREAK], "below the day's average"),
-    ([*RANGE, QUIET, bar("09:35", 1003, 1009, 1002, 1004, 2000)], None),               # touched, did not close above
+    ([*RANGE, QUIET, bar("09:35", 1003, 1009, 1002, 1005.5, 2000)], None),             # touched, did not close above
     ([*RANGE[:2], QUIET, BREAK], None)])                                               # a missing opening candle
 def test_breakouts_that_do_not_count(bars, problem):
-    found = ir.scan(bars)
+    found = ir.scan(bars, CFG)
     assert found["entry"] is None and (problem in found["problem"] if problem else found["problem"] is None)
 
 
 def test_a_failed_breakout_needs_a_fresh_crossing():
     weak = {**BREAK, "volume": 1000.0}
     still_above = bar("09:40", 1006, 1007, 1005, 1007, 5000)
-    assert ir.scan([*RANGE, QUIET, weak, still_above])["entry"] is None
-    again = [bar("09:45", 1007, 1007, 1002, 1003), bar("09:50", 1003, 1006, 1003, 1005.5, 5000)]
-    assert ir.scan([*RANGE, QUIET, weak, still_above, *again])["entry"]["t"] == at("09:55")
+    assert ir.scan([*RANGE, QUIET, weak, still_above], CFG)["entry"] is None
+    again = [bar("09:45", 1007, 1007, 1002, 1003), bar("09:50", 1003, 1006, 1003, 1006, 5000)]
+    assert ir.scan([*RANGE, QUIET, weak, still_above, *again], CFG)["entry"]["t"] == at("09:55")
 
 
 @pytest.mark.parametrize("start, counts", [("14:25", True), ("14:30", False)])
 def test_no_entry_after_1430(start, counts):
-    found = ir.scan([*RANGE, QUIET, {**BREAK, "t": at(start)}])
+    found = ir.scan([*RANGE, QUIET, {**BREAK, "t": at(start)}], CFG)
     assert bool(found["entry"]) is counts
 
 
@@ -85,9 +90,12 @@ def test_exit_order_on_one_day():
 def test_replay_counts_finished_days_after_charges():
     win = [*MORNING, bar("09:40", 1006, 1019, 1005, 1018), bar("15:05", 1018, 1018, 1018, 1018)]
     running = [{**c, "t": c["t"] + dt.timedelta(days=1)} for c in MORNING]
-    out = ir.replay([*win, *running], CFG)
-    net = charges_calc.calculate("intraday", 1006, 1018, 7)["net_pnl"]
-    assert out == {"trades": 1, "wins": 1, "net": rules.r2(net), "sessions": 1}
+    daily = DayRig().provider.daily_data["TCS"]
+    out = ir.past_trades([*win, *running], daily, [], CFG)
+    net = charges_calc.calculate("intraday", 1006 * 1.0005, 1018 * .9995, 7)["net_pnl"]        # 0.05% worse each way
+    assert out["sessions"] == 1 and ir.total(out["trades"]) == {"trades": 1, "wins": 1, "net": rules.r2(net)}
+    assert ir.past_trades(win, daily, [DAY], CFG)["trades"] == []                              # a results day
+    assert ir.past_trades(win, [{**b, "volume": 1000} for b in daily], [], CFG)["trades"] == []
 
 
 def test_one_minute_candles_join_into_five():
@@ -103,8 +111,8 @@ def test_level_appears_at_0930_then_waits_for_a_completed_candle():
     row = rig.to(at("09:29")).row()
     assert row["action"] == WAIT and row["level"] is None and "09:30" in row["reason"]
     row = rig.to(at("09:31")).row()
-    assert row["action"] == WAIT and (row["level"], row["stop"]) == (1004, 1000) and row["estimate"]
-    assert row["card"] is None and not row["can_buy"] and "closes above ₹1,004.00" in row["reason"]
+    assert row["action"] == WAIT and (row["level"], row["stop"]) == (1005.5, 1000) and row["estimate"]
+    assert row["card"] is None and not row["can_buy"] and "closes above ₹1,005.50" in row["reason"]
     rig.to(at("09:36"))                                                                # BREAK is still forming
     assert rig.row()["action"] == WAIT and rig.day_store.signals() == []
 
@@ -269,14 +277,14 @@ def test_history_once_then_one_batch_a_minute():
     rig.provider.five["TCS"] = MORNING
     rig.to(at("10:00"))
     rig.to(at("10:02")).to(at("10:03"))
-    assert [c[0] for c in rig.provider.calls] == ["daily", "five", "one", "one", "one"]
+    assert [c[0] for c in rig.provider.calls] == ["daily", "five", "one", "results", "one", "one"]
     rig.to(at("15:56")).to(at("16:20"))
     rig.provider.calls.clear()
     rig.to(at("09:16", after(1)))                                                      # nothing was missed overnight
-    assert [c[0] for c in rig.provider.calls] == ["daily", "one"]
+    assert [c[0] for c in rig.provider.calls] == ["daily", "one", "results"]
     rig.provider.calls.clear()
     rig.to(at("09:16", after(4)))                                                      # the app was off for days
-    assert [c[0] for c in rig.provider.calls] == ["daily", "five", "one"]
+    assert [c[0] for c in rig.provider.calls] == ["daily", "five", "one", "results"]
 
 
 @pytest.mark.parametrize("second, wait", [(10, 60), (12, 58), (9.5, 60.5), (33, 97), (0, 70)])
@@ -301,7 +309,7 @@ def test_a_bad_new_stock_does_not_stop_live_prices():
     rig.provider.errors = {"NEWCO": "no such stock"}
     rig.provider.five["TCS"].append(bar("09:42", 1006, 1006, 1006, 1007))
     assert rig.to(at("09:42")).row()["price"]["value"] == 1007 and rig.engine.state()["error"] is None
-    assert rig.row("NEWCO")["error"] == "no such stock" and rig.row("NEWCO")["action"] == STALE
+    assert rig.row("NEWCO")["error"] == "no such stock" and "could not be checked" in rig.row("NEWCO")["reason"]
 
 
 def test_an_open_trade_is_not_followed_across_missing_prices():
@@ -309,7 +317,7 @@ def test_an_open_trade_is_not_followed_across_missing_prices():
     rig.provider.five["TCS"] = [candle("10:00", 1003, 1006, c=1005.5)]
     rig.to(at("10:10"))                                                                # a swing signal opens
     real, rig.provider.five_minute = rig.provider.five_minute, lambda symbols, days=5: ({}, {"TCS": "timeout"})
-    rig.provider.five["TCS"] = [candle("11:00", 1000, lo=985), candle("09:15", 1003, day=after(1))]
+    rig.provider.five["TCS"] = [candle("11:00", 1000, lo=970), candle("09:15", 1003, day=after(1))]
     rig.provider.daily_data["TCS"] += [{**rig.provider.daily_data["TCS"][-1], "date": DAY}]
     rig.to(at("09:16", after(1)))
     assert rig.store.signals()[0]["status"] == "OPEN" and "not checked yet" in Rig.row(rig)["error"]

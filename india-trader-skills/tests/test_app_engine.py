@@ -133,12 +133,12 @@ def test_one_batch_a_minute_and_cached_daily_candles(with_intraday):
     rig.provider.five = {"TCS": [QUIET], "INFY": [QUIET]}
     rig.to(at("10:00"))
     both = ("TCS", "INFY")
-    first = [("five", both, 55), ("one", both)] if with_intraday else [("five", both, 5)]
+    first = [("five", both, 55), ("one", both), ("results", both)] if with_intraday else [("five", both, 5)]
     assert rig.provider.calls == [("daily", both), *first]
     rig.clock += 30
     assert rig.engine.refresh() is False
     rig.to(at("10:02"))
-    assert rig.provider.calls[1 + len(first):] == [first[-1]]                 # one batch, whichever feed
+    assert rig.provider.calls[1 + len(first):] == [first[1 if with_intraday else 0]]     # one batch, either way
 
 
 def test_back_off_after_error_429():

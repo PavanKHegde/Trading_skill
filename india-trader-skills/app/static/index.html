@@ -58,11 +58,14 @@
     <p id="i-off" hidden></p>
     <div id="i-on">
       <p id="i-practice" class="warning"></p>
+      <p id="i-event" class="warning" hidden></p>
+      <p id="i-today"></p>
       <p>Buy only between 09:30 and 14:30. Choose <strong>Intraday</strong> in Groww, place the stop-loss right after you buy, and sell everything by 15:05.</p>
       <div id="i-rows"></div>
       <div class="notes quiet">
-        <p>Buy level: the highest price of the first 15 minutes. A signal needs a completed 5-minute candle to close above it, above the day’s average price, with at least 1.5 times the usual volume. The stop-loss is the middle of those 15 minutes and the target is 2 times the risk. Each stock gets one signal a day, for up to 5 minutes after the breakout.</p>
-        <p>Past record: “Replay” runs these same rules over about 8 weeks of 5-minute candles, after charges. “App” counts signals this app has closed.</p>
+        <p>Buy level: the highest price of the first 15 minutes, or a little higher when the profit at the target would otherwise be smaller than the max loss after charges. A signal needs a completed 5-minute candle to close above it, above the day’s average price, with at least 1.5 times the usual volume. The stop-loss is the middle of those 15 minutes and the target is 2 times the risk. Each stock gets one signal a day, for up to 5 minutes after the breakout.</p>
+        <p>Safety checks: at least ₹100 crore traded a day, a usual daily move of 1% to 5%, an opening gap of at most 3%, no company results since the last session, no RBI decision or Budget that day, and a small gap between the buy and sell price. Results dates and prices come from Yahoo and can be wrong. The app does not read news, block deals, circuit limits or exchange watch lists: look at the stock in Groww before you buy.</p>
+        <p>Past record: “Replay” runs these same rules and checks over about 8 weeks of 5-minute candles, after charges, buying and selling 0.05% worse than the exact price. It cannot include the buy-sell gap. “App” counts signals this app has closed, at their exact prices.</p>
       </div>
       <div id="i-trades"></div>
       <div id="i-record"></div>

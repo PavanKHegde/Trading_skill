@@ -5,6 +5,7 @@ import datetime as dt
 import logging
 import math
 import threading
+from concurrent.futures import ThreadPoolExecutor
 
 from shared import symbols as sym
 from shared.india_constants import IST
@@ -15,6 +16,7 @@ from . import Provider, ProviderError, RateLimited
 
 HISTORY_DAYS = 55        # Yahoo keeps about 60 calendar days of 5-minute candles
 THREADS = 8
+QUOTE_AGE = 120          # seconds; an older quote says nothing about the gap now
 
 
 class _LogCatcher(logging.Handler):
@@ -73,13 +75,21 @@ def _candles(rows: list[tuple], minutes: int) -> list[dict]:
     return out
 
 
+def _ticker(symbol: str):
+    try:
+        import yfinance
+    except ImportError as e:
+        raise ProviderError("yfinance is not installed (pip install -r requirements.txt)") from e
+    return yfinance.Ticker(sym.to_yahoo(symbol))
+
+
 class YahooProvider(Provider):
     name = "yahoo"
     label = "Yahoo Finance (unofficial, can be delayed)"
     intraday_off = None                    # checked live 31 Dec 2026: 1-minute prices were seconds old
 
-    def __init__(self, download=None):
-        self._download_fn = download
+    def __init__(self, download=None, ticker=_ticker):
+        self._download_fn, self._ticker = download, ticker
         self._lock = threading.Lock()          # the log catcher and yfinance's cache are not shared
 
     def now(self) -> dt.datetime:
@@ -143,3 +153,36 @@ class YahooProvider(Provider):
     def one_minute(self, symbols):
         rows, errors = self._batch(symbols, period="1d", interval="1m")
         return {s: _candles(rs, 1) for s, rs in rows.items()}, errors
+
+    def _about(self, symbol: str, read):
+        try:
+            return read(self._ticker(symbol))
+        except ProviderError:
+            raise
+        except Exception as e:  # noqa: BLE001 - any failure becomes a message on screen
+            kind = RateLimited if _rate_limited(f"{type(e).__name__} {e}") else ProviderError
+            raise kind(f"Yahoo request failed: {type(e).__name__}: {str(e)[:200]}") from e
+
+    def results_dates(self, symbols):
+        def one(symbol):
+            try:
+                frame = self._about(symbol, lambda t: t.get_earnings_dates(limit=8))
+            except RateLimited:
+                raise
+            except ProviderError as e:
+                return symbol, None, str(e)
+            # Yahoo gives New York times; results after the Indian close can fall on another date there.
+            dates = [] if frame is None else sorted({t.tz_convert(IST).date() for t in frame.index})
+            return symbol, dates, None if dates else "Yahoo has no results dates"
+
+        with ThreadPoolExecutor(4) as pool:
+            found = list(pool.map(one, symbols))
+        return {s: d for s, d, _ in found if d}, {s: e for s, _, e in found if e}
+
+    def quote(self, symbol):
+        info = self._about(symbol, lambda t: t.info) or {}
+        bid, ask = info.get("bid"), info.get("ask")
+        seen = info.get("regularMarketTime")
+        if not bid or not ask or not seen or abs(self.now().timestamp() - seen) > QUOTE_AGE:
+            return None
+        return {"bid": float(bid), "ask": float(ask)}

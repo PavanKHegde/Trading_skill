@@ -75,6 +75,7 @@ function rowsTable(rows, mode = 'swing') {
   return table([
     ['Action', (r) => [tag(r.action), practice(r, mode), sub(r.reason),
       r.card && h('button', { type: 'button', class: 'small', onclick: () => openStock(r.symbol, false, mode) }, 'Trade card'),
+      r.stop_needed && stopButton(r),
       r.trade_id && h('button', { type: 'button', class: 'small', onclick: () => openStock(r.symbol, true, mode) }, 'I sold')], 'act'],
     ['Stock', (r) => [h('button', { type: 'button', class: 'link', onclick: () => openStock(r.symbol, false, mode) }, r.symbol), sub(r.error, 'bad')]],
     ['Price', (r) => (r.price ? [inr(r.price.value), sub(priceAge(r.price)), sub(r.price.label)] : 'No price')],
@@ -93,6 +94,13 @@ function rowsTable(rows, mode = 'swing') {
 }
 
 const practice = (r, mode) => (mode === 'intraday' && r.action === 'BUY SIGNAL' ? h('span', { class: 'tag PRACTICE' }, 'PRACTICE') : null);
+
+const stopButton = (r) => h('button', { type: 'button', class: 'small', onclick: () => post('/api/stop-placed', { mode: 'intraday', trade_id: r.trade_id }).then(load, (e) => alert(e.message)) }, 'Stop-loss placed');
+const MARKS = { true: ['✓', 'OK'], false: ['✕', 'Not OK'], null: ['?', 'Not known'] };
+function checkList(list) {
+  const item = (c) => h('li', { class: c.ok === false ? 'no' : c.ok ? 'yes' : 'ask' }, h('span', { class: 'mark', role: 'img', 'aria-label': MARKS[c.ok][1] }, MARKS[c.ok][0]), h('span', null, h('strong', null, c.name + ': '), c.text));
+  return h('div', { class: 'card' }, h('strong', null, 'Safety checks'), h('ul', { class: 'checks' }, [...list, { name: 'News', ok: null, text: 'Not checked by the app. Look at the stock in Groww before you buy' }].map(item)));
+}
 
 function stats(items) { return h('div', { class: 'stats' }, items.map(([k, v]) => h('div', null, h('b', null, v), k))); }
 const summaryStats = (s, first) => stats([[first, String(s.count)], ['Win rate', s.count ? `${s.win_rate}%` : 'n/a'],
@@ -177,9 +185,14 @@ function drawIntraday(s, loading) {
   $('i-off').hidden = s.enabled;
   $('i-on').hidden = !s.enabled;
   if (!s.enabled) return $('i-off').replaceChildren(s.reason);
-  const p = s.replay;
+  const p = s.replay, t = s.today;
+  $('i-event').hidden = !s.event;
+  $('i-event').textContent = s.event ? `${s.event}. Check the news before any intraday trade.` : '';
+  $('i-today').className = t && t.stop ? 'warning' : '';
+  $('i-today').replaceChildren(...(!t ? [] : t.stop ? [h('strong', null, 'Stop for today. '), `${t.stop}. No more buy signals until tomorrow.`]
+    : [`Your trades today: ${t.trades} of ${t.max_trades}. Result so far: ${signed(t.net)}. The app stops buy signals at a loss of ${inr(t.loss_limit, 0)}.`]));
   $('i-practice').replaceChildren(h('strong', null, 'Practice only. '), 'Follow these signals on paper before you use real money. ' + (p && p.trades
-    ? `Over the last ${p.sessions} trading days on these ${p.stocks} stocks, the same rules made ${p.trades} trades, won ${Math.round(100 * p.wins / p.trades)}% and ${p.net < 0 ? 'lost' : 'made'} ${inr(Math.abs(p.net))} after charges.` : ''));
+    ? `Over the last ${p.sessions} trading days on these ${p.stocks} stocks, the same rules and checks made ${p.trades} trades, won ${Math.round(100 * p.wins / p.trades)}% and ${p.net < 0 ? 'lost' : 'made'} ${inr(Math.abs(p.net), 0)} after charges.` : ''));
   $('i-rows').replaceChildren(loading ? h('p', null, 'Getting the first prices…') : rowsTable(s.rows, 'intraday'));
   $('i-rows').classList.remove('off');
   drawTrades(s.trades, $('i-trades'), 'intraday'); drawRecord(s.record, $('i-record'), 'intraday');
@@ -263,11 +276,12 @@ $('stock-close').onclick = () => $('stock').close();
 
 const field = (label, value, note) => h('div', null, h('dt', null, label), h('dd', null, value, sub(note)));
 const PLACE_STOP = 'Check the live price in Groww. Place the stop-loss in Groww right after you buy.';
-const PLACE_INTRADAY = `Choose Intraday in Groww. ${PLACE_STOP} Sell by 15:05 even if neither the stop-loss nor the target is reached.`;
+const stopOrder = (o) => `Trigger ${inr(o.trigger)}, limit ${inr(o.limit)}`;
+const PLACE_INTRADAY = `Choose Intraday in Groww. ${PLACE_STOP} Do not move it lower later. If the price falls past the limit without selling, sell at the market price. Sell by 15:05 even if neither the stop-loss nor the target is reached.`;
 function cardText(r) {
   const c = r.card, intraday = openMode === 'intraday';
   return [`${state.provider.demo ? 'DEMO DATA: ' : ''}${intraday ? 'INTRADAY PRACTICE: ' : ''}${r.symbol} (${r.action})`, `${intraday ? 'Entry' : 'Buy level'}: ${inr(c.buy_level)}`, `Highest price to pay: ${inr(c.max_price)}`,
-    `Stop-loss: ${inr(c.stop)}`, `Target: ${inr(c.target)}`, `Quantity: ${c.qty}`, `Max loss: ${inr(c.max_loss.total)} including charges`,
+    `Stop-loss: ${inr(c.stop)}`, intraday && `Stop-loss order: ${stopOrder(r.stop_order)}`, `Target: ${inr(c.target)}`, `Quantity: ${c.qty}`, `Max loss: ${inr(c.max_loss.total)} including charges`,
     intraday && `Profit at target: ${inr(r.target_profit.total)} after charges`, `Exit by: ${exitByMode(c, openMode)}`, intraday ? PLACE_INTRADAY : PLACE_STOP].filter(Boolean).join('\n');
 }
 function drawStock() {
@@ -281,11 +295,12 @@ function drawStock() {
     c && copy,
     r.can_buy && h('button', { type: 'button', class: 'main', onclick: () => buyForm() }, 'I bought'),
     r.can_skip && h('button', { type: 'button', onclick: () => post('/api/skipped', { mode: openMode, signal_id: r.signal_id }).then(load, showProblem) }, 'I skipped'),
+    r.stop_needed && stopButton(r),
     r.trade_id && h('button', { type: 'button', class: 'main', onclick: () => sellForm() }, 'I sold'));
   $('stock-action').replaceChildren(h('p', null, tag(r.action), practice(r, openMode), ' ', r.reason));
   $('stock-card').replaceChildren(h('div', { class: 'card' },
     h('strong', null, c ? 'Trade card' : 'Levels'),
-    c ? h('dl', null, field('Stock', r.symbol), intraday ? field('Product in Groww', 'Intraday') : '', field(intraday ? 'Entry' : 'Buy level', inr(c.buy_level)), field('Highest price to pay', inr(c.max_price)), field('Stop-loss', inr(c.stop)),
+    c ? h('dl', null, field('Stock', r.symbol), intraday ? field('Product in Groww', 'Intraday') : '', field(intraday ? 'Entry' : 'Buy level', inr(c.buy_level)), field('Highest price to pay', inr(c.max_price)), field('Stop-loss', inr(c.stop), intraday && `order limit ${inr(r.stop_order.limit)}`),
       field('Target', inr(c.target)), field('Quantity', String(c.qty)), field('Max loss', inr(c.max_loss.total), `incl. ${inr(c.max_loss.charges)} charges`),
       intraday ? field('Profit at target', signed(r.target_profit.total), `after ${inr(r.target_profit.charges)} charges`) : '', field('Exit by', exitByMode(c, openMode)))
       : r.stop !== null ? h('dl', null, r.estimate ? field('Buy level', inr(r.level)) : field(r.trade_id ? 'You paid' : 'Entry', inr(r.entry)), field('Stop-loss', inr(r.stop)), field('Target', r.target === null ? 'None' : inr(r.target), r.estimate && 'estimate'), field('Exit by', exitByMode(r, openMode)))
@@ -293,7 +308,7 @@ function drawStock() {
     c && c.warning ? h('p', { class: 'warning' }, c.warning) : null,
     c ? h('p', null, intraday ? PLACE_INTRADAY : PLACE_STOP) : null,
     c ? h('p', { class: 'quiet' }, intraday ? 'A sudden fall can lose more than the max loss.' : 'A gap at the open can lose more than the max loss.') : null,
-    actions));
+    actions), intraday ? checkList(r.checks) : '');
   loadChart();
 }
 
@@ -312,7 +327,7 @@ function buyForm() {
       x.warnings.map((w) => h('p', { class: 'warning' }, w)).reduce((d, w) => (d.append(w), d), h('div')),
       h('dl', null, field('Stop-loss (unchanged)', inr(x.stop)), field('Your target', x.target === null ? 'None' : inr(x.target)),
         field('Risk per share', inr(x.risk_per_share)), field('Max loss', x.max_loss ? inr(x.max_loss.total) : 'n/a', x.max_loss && `incl. ${inr(x.max_loss.charges)} charges`), field('Exit by', exitByMode(x, mode))),
-      h('button', { type: 'button', class: 'main', onclick: () => post('/api/bought', { ...body, save: true }).then(() => { $('stock-form').replaceChildren(h('p', { role: 'status' }, 'Saved. Place the stop-loss in Groww now if you have not already.')); return load(); }).catch(showProblem) }, x.warnings.length ? 'Save anyway' : 'Save trade'));
+      h('button', { type: 'button', class: 'main', onclick: () => post('/api/bought', { ...body, save: true }).then(() => { $('stock-form').replaceChildren(h('p', { role: 'status' }, x.stop_order ? `Saved. Place the stop-loss order in Groww now: ${stopOrder(x.stop_order)}. Then click “Stop-loss placed”.` : 'Saved. Place the stop-loss in Groww now if you have not already.')); return load(); }).catch(showProblem) }, x.warnings.length ? 'Save anyway' : 'Save trade'));
     const body = read();
   }, (e) => { out.replaceChildren(); showProblem(e); });
   const form = h('form', { class: 'card', onsubmit: (e) => { e.preventDefault(); check(); }, oninput: () => out.replaceChildren() },
