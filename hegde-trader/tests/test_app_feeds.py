@@ -47,6 +47,44 @@ def test_serious_filings_are_marked(text, serious):
     assert any(f["serious"] for f in found) is serious
 
 
+def test_talks_with_investors_are_told_apart():
+    text = "Schedule of meet|SUBJECT: Analysts/Institutional Investor Meet/Con. Call Updates"
+    out = filed(item("Infosys Limited", PDF.format("X"), WHEN, text), filing("Infosys Limited", "a new order"))
+    assert [f["kind"] for f in out["INFY"]] == [feeds.TALK, feeds.FILED]
+
+
+def test_the_smaller_nse_feeds():
+    got = Feeds()
+    page = "https://www.nseindia.com/companies-listing/corporate-filings-actions"
+    got.items = {
+        feeds.BOARD: [item("Infosys Limited", PDF.format("X"), WHEN, "Financial Results |Meeting Date: 14-Jan-2027"),
+                      item("Infosys Limited", PDF.format("X").replace("pdf", "xml"), WHEN,
+                           "Board Meeting Intimation |Meeting Date: 14-Jan-2027"),
+                      item("Infosys Limited", PDF.format("X"), WHEN, "Financial Results |Meeting Date: soon")],
+        feeds.ACTIONS: [item("ITC Limited - Ex-Date: 08-Jan-2027", page, WHEN,
+                             "SERIES:EQ |PURPOSE:INTERIM DIVIDEND - RS 2 PER SHARE |FACE VALUE:1"),
+                        item("Unknown Limited - Ex-Date: 08-Jan-2027", page, WHEN, "PURPOSE:BONUS 1:1")],
+        feeds.HOLDERS: [item("TITAN COMPANY LIMITED", PDF.format("X"), "28-Dec-2026 17:22",
+                             "NAME(S)OF THE ACQUIRER AND ITS(PAC) : A Investor")],
+        feeds.PLEDGES: feeds.FeedError("nsearchives.nseindia.com did not answer"),
+        feeds.OWNERS: [item("Bosch Limited", PDF.format("X"), WHEN, "AS ON DATE : 24-Dec-2026 | PR_AND_PRGRP: 70.54")]}
+    out, errors = feeds.notices(STOCKS, got)
+    assert {s: [(f["kind"], f["title"]) for f in v] for s, v in out.items()} == {
+        "INFY": [(feeds.MEETING, "Board meets on 14 Jan 2027: Financial Results")],
+        "ITC": [(feeds.FILED, "Interim dividend - Rs 2 per share. You must own it before 8 Jan 2027")],
+        "TITAN": [(feeds.DEAL, "Large shareholder deal reported: A Investor")],
+        "BOSCHLTD": [(feeds.FILED, "Promoters held 70.54% on 24 Dec 2026")]}
+    assert errors == ["nsearchives.nseindia.com did not answer"] and out["TITAN"][0]["time"].minute == 22
+
+
+@pytest.mark.parametrize("title, deal", [
+    ("Block deal: 2% of Titan changes hands", True), ("Promoter to sell 1.5% stake in ITC", True),
+    ("LIC raises stake in Infosys", True), ("Government launches offer for sale in IOC", True),
+    ("ITC sells more hotels rooms", False), ("Infosys wins a large deal", False), ("Titan expects growth", False)])
+def test_large_share_deals_are_told_apart(title, deal):
+    assert bool(feeds.DEALS.search(title)) is deal
+
+
 def test_only_the_publishers_own_https_links_are_kept():
     good = "https://www.livemint.com/companies/x.html"
     assert feeds.safe_link(good) == good

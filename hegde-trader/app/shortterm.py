@@ -12,6 +12,7 @@ from shared.charges_calc import inr
 from shared.market_calendar import is_trading_day, market_status
 from shared.workspace import home, load_config
 
+from . import company_checks as cc
 from . import feeds, nifty100, rules
 from . import short_rules as sr
 from .company import CompanyDesk
@@ -26,6 +27,7 @@ FETCH_EVERY, NEW_LIST_WAIT = 300, 60         # seconds
 YEARS = 6                                    # one to warm up, about five for the replay
 MAX_MISSING = 10                             # more stocks than this without a price: the ranking cannot be trusted
 INDEX = sr.INDEX
+READ_IT = "The app cannot judge it. Read it today and decide whether to sell."
 
 
 class ShortTermEngine(Engine):
@@ -34,6 +36,7 @@ class ShortTermEngine(Engine):
     def __init__(self, main: Engine, store: Store, stocks: dict[str, tuple[str, str]] = nifty100.STOCKS,
                  get=feeds._get):
         self.stocks = stocks                                   # {symbol: (company, industry)}
+        self._industry = {s: v[1] for s, v in stocks.items()}
         self._facts: dict[str, dict] = {}                      # {symbol: {date: fact}}
         self._ranks: tuple = (None, None)                      # (what it was worked out from, ranking)
         self._replay: tuple = (None, None)
@@ -54,12 +57,11 @@ class ShortTermEngine(Engine):
         self._new_list = self.desk.update_results(now)         # first, so no signal comes from yesterday's results
         if self._new_list:
             self._study({})
+        self.desk.update_feeds(now)                            # and none against a filing that is already out
         asked = super().refresh()
-        if self._new_list and not self._backoff:               # prices were asked for before the list was known
+        arrived = asked and self.desk.update_figures(now, self._symbols())
+        if (self._new_list or arrived) and not self._backoff:  # prices came before the list or the reports were known
             self._next_try = min(self._next_try, self._clock() + NEW_LIST_WAIT)
-        if asked:
-            self.desk.update_figures(now, self._symbols())
-        self.desk.update_feeds(now)
         self._update_replay()
         return asked
 
@@ -121,6 +123,7 @@ class ShortTermEngine(Engine):
                 last = {s: self.desk.last(s, day) for s in known}
                 self._ranks = (day, {"order": sr.rank(known, last) if ready else [], "facts": known, "missing": missing,
                                      "ready": ready, "waiting": None if ready else "results" if priced else "prices",
+                                     "strong": sr.strong_industries(known, self._industry),
                                      "index_up": ready and sr.index_up(index)})
             return self._ranks[1]
 
@@ -206,10 +209,18 @@ class ShortTermEngine(Engine):
     def _follow_trade(self, tr: dict, now: dt.datetime) -> None:
         super()._follow_trade(tr, now)
         tr = self.store.trade(tr["id"])
-        if not tr["alert_reason"] and not tr["paused"] and (hit := self._weak(tr, tr["buy_time"].date(), now)):
+        if tr["alert_reason"] or tr["paused"]:
+            return
+        if hit := self._weak(tr, tr["buy_time"].date(), now):
             self._alert_sell(tr, hit, f"{hit['why']} Sell today, and cancel the stop-loss order in Groww.", now)
+        elif filing := self.desk.serious(tr["symbol"], tr["buy_time"].date()):
+            self.store.add_alert(self._alert_key(f"filing:{filing['time'].isoformat()}", tr), now, "CHECK",
+                                 tr["symbol"], f"{tr['symbol']}: read this filing",
+                                 f"{self.desk.serious_text(filing)}. {READ_IT}")
 
     def _too_late(self, sig: dict, now: dt.datetime) -> str | None:
+        if filing := self.desk.serious(sig["symbol"], sig["entry_date"]):
+            return self.desk.serious_text(filing)
         last = sr.days_later(sig["entry_date"], BUY_DAYS - 1)[0]
         return f"The signal could be bought until {_day(last)}" if now.date() > last else None
 
@@ -226,12 +237,15 @@ class ShortTermEngine(Engine):
         paid = row["entry"] or row["level"]
         day, price = self._view_day(now), row["price"] and row["price"]["value"]
         due, last = self.desk.next_date(symbol, today), self.desk.last(symbol, day)
-        oks = [c["ok"] for c in self.desk.checks(symbol, day, price)]
+        oks = [c["ok"] for c in self._checks(symbol, day, price)]
+        filing = self.desk.serious(symbol, row["entry_time"].date()) if row["trade_id"] else None
         return {**row, "name": name, "industry": industry,
                 "rank": order.index(symbol) + 1 if symbol in order else None,
                 "gain6": round(fact["gain6"] * 100) if fact else None,
                 "gain12": round(fact["gain12"] * 100) if fact else None,
                 "results": due if due and (not row["exit_by"] or due <= row["exit_by"]) else None,
+                "news": self.desk.latest(symbol, now),
+                "filing": filing and {k: filing[k] for k in ("title", "link", "time")},
                 "growth": last and last["growth"], "beat": last and last["beat"],
                 "checks": {"good": oks.count(True), "look": oks.count(False), "unknown": oks.count(None)},
                 "stop_order": stop_order(row["stop"]) if row["stop"] else None,
@@ -244,7 +258,7 @@ class ShortTermEngine(Engine):
         if not fact:
             return {"action": NO_TRADE, "reason": "No longer among the strongest stocks"}
         if why_not:
-            return {"action": WAIT if why_not.startswith("Next in line") else NO_TRADE, "reason": why_not}
+            return {"action": WAIT if why_not.startswith(("Next in line", "Waiting")) else NO_TRADE, "reason": why_not}
         if day == today and market_status(now)["phase"] == "open" and clock >= BUY_FROM and (
                 not price or price["stale"] or price["as_of"].date() < today):
             return {"action": STALE, "reason": "No price from today yet" if not price or not price["stale"]
@@ -280,8 +294,7 @@ class ShortTermEngine(Engine):
         with self._lock:
             daily = {s: self._daily[s] for s in self.stocks if s in self._daily}
             facts = dict(self._facts)
-        industry = {s: v[1] for s, v in self.stocks.items()}
-        found = sr.replay(daily, facts, index, industry, self.desk.results, config)
+        found = sr.replay(daily, facts, index, self._industry, self.desk.results, config)
         self._replay = (key, found and {k: v for k, v in found.items() if k != "list"})
 
     def view(self) -> dict:
@@ -313,7 +326,12 @@ class ShortTermEngine(Engine):
                 raise UserError(f"{symbol} is not on the short-term list")
             now = self.provider.now()
             price = self._price(symbol, now)
-            return self.desk.details(symbol, self._view_day(now), price and price["value"])
+            day, value = self._view_day(now), price and price["value"]
+            return {**self.desk.details(symbol, day), "checks": self._checks(symbol, day, value)}
+
+    def _checks(self, symbol: str, day: dt.date, price: float | None) -> list[dict]:
+        return [*self.desk.checks(symbol, day, price),
+                cc.industry(self._industry.get(symbol), self._ranking(day)["strong"])]
 
     # ================================================================ buttons
     def _planned(self, symbol: str, signal_id: int | None, day: dt.date) -> dict:

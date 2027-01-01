@@ -40,7 +40,9 @@ def candle(hhmm: str, o, h=None, lo=None, c=None, day: dt.date = DAY) -> dict:
 
 NO_FIGURES = {**dict.fromkeys(("sales_growth", "margin", "roe", "debt", "cash", "pe", "forward_pe", "insiders",
                                "institutions", "target", "analysts", "ex_dividend", "year_eps", "year_eps_before",
-                               "next_eps", "raised", "cut", "sales_next")), "calls": []}
+                               "next_eps", "raised", "cut", "sales_next", "quarter", "quarter_after", "shares")),
+              "currency": "INR", "quarters_currency": "INR",
+              "calls": [], "quarters": [], "insider_trades": []}
 REPORTED, NEXT_REPORT = dt.date(2026, 10, 20), dt.date(2027, 1, 20)
 
 

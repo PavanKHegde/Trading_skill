@@ -79,6 +79,22 @@ def test_at_most_two_from_one_industry():
     assert rows["FFF"]["action"] == BUY
 
 
+def test_strong_industries_are_the_better_half_by_average_gain():
+    today = {s: {"gain6": g} for s, g in (("A1", 0.5), ("A2", 0.1), ("B1", 0.4), ("C1", 0.2), ("D1", -0.1))}
+    industry = {"A1": "A", "A2": "A", "B1": "B", "C1": "C", "D1": "D"}
+    assert sr.strong_industries(today, industry) == {"A", "B"} and sr.strong_industries({}, industry) == set()
+    assert sr.strong_industries({s: today[s] for s in ("A1", "B1", "C1")}, industry) == {"A", "B"}
+
+
+def test_a_weak_industry_is_shown_but_does_not_stop_a_purchase():
+    rig = picked()
+    found = {s: rig.short.company(s)["checks"][-1] for s in ("AAA", "EEE")}
+    assert found["AAA"] == {"name": "Industry strength", "ok": True,
+                            "text": "Industry 0 is in the stronger half of industries over the last 6 months"}
+    assert found["EEE"]["ok"] is False and "weaker half" in found["EEE"]["text"]
+    assert rig.row("EEE")["action"] == BUY and rig.row("EEE")["checks"]["look"] == 1
+
+
 def test_reasons_not_to_buy():
     rig = ShortRig()
     data = rig.provider.daily_data

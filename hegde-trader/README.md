@@ -108,22 +108,44 @@ Each tab shows its current figures. Read them before you trust a signal.
 
 ## Company check (short term)
 
-Click a stock on the Short term tab for its last results, sales, debt, cash, analysts' forecasts and price targets, next
-results date, exchange filings, headlines and results-call highlights. These inform you and do not change the ranking,
-because they could not be tested on the past. Two things do stop a buy signal:
+Click a stock on the Short term tab to see:
 
-- a serious filing in the last 30 days: fraud, a default, an auditor resigning or a rating cut,
-- results that are due but whose figures have not arrived.
+- **Results:** its quarterly reports (sales, EBITDA, net profit), and the last results against a year ago and against
+  analysts' estimates. EBITDA is left out for banks and lenders.
+- **What comes next:** forecast profit and sales for the next two quarters and the next year, changes in those
+  forecasts, price targets, and the next results date. An announced board meeting replaces the estimated date.
+- **Strength of the business:** sales growth, debt, cash from the business, margins and industry strength.
+- **What insiders reported:** purchases and sales by promoters and directors, and promoter pledges.
+- **Block deals and large shareholders:** deals that a newspaper or a filing has reported. The full list is NSE's.
+- **What management said:** investor meetings, call transcripts and results-call highlights.
+- **News and filings:** headlines, order wins, dividends, splits and other exchange filings.
 
-**Not checked on any tab:** exchange watch lists (ASM/GSM), pledged shares, bulk and block deals, circuit limits and full
-call transcripts. The app lists news on the Short term tab only, and does not judge it.
+The newest headline or filing of the last 7 days is also in the table, under the stock.
+
+These inform you and do not change the ranking. Most of them could not be tested on the past, and industry strength was
+tested and did not help. A buy signal is stopped only by:
+
+- a quarterly report that shows lower profit than a year ago. Yahoo's results list can mix a company's own accounts with
+  its group accounts, and has shown strong growth where the report showed a loss,
+- a quarterly report that has not been read yet, or results that are due but whose figures have not arrived,
+- a serious filing in the last 30 days: fraud, a default, an auditor resigning or a rating cut. It also stops a signal
+  that is already open. If you own the stock, the app asks you to read the filing and decide, because it cannot judge it.
+
+The past test uses the results list only, because Yahoo has just over a year of quarterly reports. Live signals are
+therefore a little fewer than in the test.
+
+**Only published information is used.** Trading on unpublished company information (results, deals or meetings nobody has
+announced) is illegal in India under SEBI's insider trading rules, even when someone else passed it on.
+
+**Not checked on any tab:** exchange watch lists (ASM/GSM), NSE's full list of bulk and block deals (the stock's page
+links to it) and circuit limits. The app lists news on the Short term tab only, and does not judge it.
 
 ## Where the data comes from
 
-- **Prices, results, forecasts:** Yahoo Finance, which is unofficial and can be late or wrong. Yahoo sometimes mixes a
-  company's own accounts with its group accounts, which makes profit growth look too high. If a figure looks extreme,
-  check it on Screener through the link on the stock's page.
-- **Filings and news:** NSE's public RSS feed, and the feeds of CNBC-TV18, Economic Times, Mint and BusinessLine, once an
+- **Prices, results, reports, forecasts, insider trades:** Yahoo Finance, which is unofficial and can be late, incomplete
+  or wrong. If a figure looks extreme, check it on Screener through the link on the stock's page.
+- **Filings and news:** NSE's public RSS feeds (announcements, board meetings, dividends and splits, large deals, pledges
+  and shareholding), and the feeds of CNBC-TV18, Economic Times, Mint and BusinessLine, once an
   hour. NSE's terms forbid automated collection from its web pages, so the app does not do that. Feeds hold recent items
   only, so filings from days when the app is off can be missed.
 - **If a source fails**, the page says so. The app never switches provider by itself and never fills in a price.
@@ -268,7 +290,7 @@ shared/intraday.py          ORB and VWAP pullback setups
 shared/position_monitor.py  stop / trail / target / time exits for open trades
 app/                        Live Signals screen: engine, store, server, providers/ (yahoo, demo), static/ (the page)
 app/rules.py                swing rules             app/intraday_rules.py, intraday_checks.py   intraday rules
-app/short_rules.py          short-term rules        app/company.py, feeds.py, nifty100.py       company data, stock list
+app/short_rules.py          short-term rules        app/company.py, company_checks.py, feeds.py, nifty100.py   company data
 shared/brokers/             base (Order, ApprovedTicket), paper_broker, groww_chrome, capabilities
 skills/<name>/SKILL.md + scripts/   trader/ (gitignored runtime state)   tests/
 ```
@@ -288,7 +310,7 @@ skills/<name>/SKILL.md + scripts/   trader/ (gitignored runtime state)   tests/
 ## Tests
 
 ```bash
-python -m pytest        # about 590 tests, all offline
+python -m pytest        # over 600 tests, all offline
 ```
 
 ## Credits

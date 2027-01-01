@@ -107,7 +107,17 @@ class CompanyTicker:
             "targetMeanPrice": 2900, "exDividendDate": 1798675200}
     eps_trend = pd.DataFrame({"current": [150.0, 165.0], "90daysAgo": [148.0, float("nan")]}, index=["0y", "+1y"])
     eps_revisions = pd.DataFrame({"upLast30days": [4], "downLast30days": [1]}, index=["0y"])
-    revenue_estimate = None
+    revenue_estimate = pd.DataFrame({"growth": [0.08], "numberOfAnalysts": [11], "avg": [7.6e11],
+                                     "yearAgoRevenue": [7.0e11]}, index=["0q"])
+    earnings_estimate = pd.DataFrame({"avg": [37.9], "yearAgoEps": [36.6], "numberOfAnalysts": [7]}, index=["0q"])
+    quarterly_income_stmt = pd.DataFrame(
+        {pd.Timestamp("2025-09-30"): [6.5e11, float("nan"), 33.4, float("nan")],
+         pd.Timestamp("2026-09-30"): [7.3e13, 1.4e11, 38.4, 2.0e11],
+         pd.Timestamp("2026-06-30"): [7.2e11, 1.3e11, 36.9, 1.9e11], pd.Timestamp("2025-06-30"): [float("nan")] * 4},
+        index=["Total Revenue", "Net Income", "Diluted EPS", "Normalized EBITDA"])
+    insider_transactions = pd.DataFrame({
+        "Shares": [5000, None], "Text": ["Sale at price 52.79 per share.", ""], "Insider": ["A Director", "B"],
+        "Position": ["Director", None], "Start Date": [pd.Timestamp("2026-12-01"), pd.NaT]})
 
 
 def test_yahoo_results_keep_estimates_and_reported_profit_apart():
@@ -127,6 +137,13 @@ def test_yahoo_company_figures_and_its_own_news_only():
     assert (out["sales_growth"], out["debt"], out["cash"], out["target"]) == (0.05, 0.12, 5e11, 2900.0)
     assert (out["year_eps"], out["year_eps_before"], out["next_eps"]) == (150.0, 148.0, 165.0)
     assert (out["raised"], out["cut"], out["sales_next"], out["pe"], out["roe"]) == (4.0, 1.0, None, None, None)
+    assert out["quarter"] == {"eps": 37.9, "eps_ago": 36.6, "eps_analysts": 7.0, "sales": 0.08, "sales_analysts": 11.0,
+                              "sales_avg": 7.6e11, "sales_ago": 7.0e11}
+    assert set(out["quarter_after"].values()) == {None}
+    assert [(q["end"], q["sales"], q["eps"]) for q in out["quarters"]] == [                  # 7.3e13 is Yahoo's mistake
+        (dt.date(2026, 9, 30), None, 38.4), (dt.date(2026, 6, 30), 7.2e11, 36.9), (dt.date(2025, 9, 30), 6.5e11, 33.4)]
+    assert out["insider_trades"] == [{"date": dt.date(2026, 12, 1), "who": "A Director", "shares": 5000.0,
+                                      "position": "Director", "kind": "Sale"}]
     assert out["ex_dividend"] == dt.date(2026, 12, 31) and [c["source"] for c in out["calls"]] == ["GuruFocus.com"]
 
 

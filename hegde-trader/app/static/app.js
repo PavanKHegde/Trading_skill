@@ -54,7 +54,7 @@ async function post(path, body) {
 function table(columns, rows, opts = {}) {
   return h('div', { class: 'scroll' }, h('table', { class: 'stack' },
     h('thead', null, h('tr', null, columns.map((c) => h('th', { scope: 'col' }, c[0])))),
-    h('tbody', null, rows.map((r) => h('tr', opts.click ? { class: 'click', onclick: (e) => { if (!e.target.closest('button')) opts.click(r); } } : null,
+    h('tbody', null, rows.map((r) => h('tr', opts.click ? { class: 'click', onclick: (e) => { if (!e.target.closest('button, a')) opts.click(r); } } : null,
       columns.map(([label, cell, cls]) => h('td', { 'data-l': label, class: cls }, cell(r))))))));
 }
 
@@ -105,6 +105,8 @@ function shortTable(rows) {
   const open = (r, sell = false) => openStock(r.symbol, sell, 'short'), guess = (r) => sub(r.estimate && 'estimate');
   return table([
     ['Action', (r) => [tag(r.action), practice(r, 'short'), sub(r.reason),
+      r.filing && sub(['Read this filing: ', out(r.filing)], 'bad'),
+      r.news && sub([`${r.news.source}, ${when(r.news.time)}: `, out(r.news)], 'quiet'),
       r.card && h('button', { type: 'button', class: 'small', onclick: () => open(r) }, 'Trade card'),
       r.trade_id && h('button', { type: 'button', class: 'small', onclick: () => open(r, true) }, 'I sold')], 'act'],
     ['Stock', (r) => [h('button', { type: 'button', class: 'link', onclick: () => open(r) }, r.symbol), sub(r.name), sub(r.industry), sub(r.error, 'bad')]],
@@ -112,7 +114,7 @@ function shortTable(rows) {
     ['Rank', why],
     ['Last profit', profitCell],
     ['Company check', checkCell],
-    ['Entry', (r) => (!r.entry_time ? '' : [inr(r.entry), sub(`${r.trade_id ? 'Bought' : 'Signal'} ${when(r.entry_time)}`)])],
+    ['Entry', (r) => (r.entry_time ? [inr(r.entry), sub(`${r.trade_id ? 'Bought' : 'Signal'} ${when(r.entry_time)}`)] : [inr(r.level), guess(r)])],
     ['Stop-loss', (r) => [inr(r.stop), guess(r)]],
     ['Target', (r) => [r.trade_id && r.target === null ? 'None' : inr(r.target), guess(r)]],
     ['Exit by', exitBy],
@@ -257,7 +259,8 @@ function draw() {
   $('error').textContent = s.error ? `Prices are not updating. ${s.error}` : '';
   // A sell notice stays until the sale is recorded, however old it is, and goes away once it is.
   const mustSell = (b, name) => {
-    const open = new Set(b.trades.open.filter((t) => t.alert_reason || t.paused).map((t) => t.symbol));
+    const warned = new Set(b.rows.filter((r) => r.trade_id && r.filing).map((r) => r.trade_id));
+    const open = new Set(b.trades.open.filter((t) => t.alert_reason || t.paused || warned.has(t.id)).map((t) => t.symbol));
     return b.alerts.filter((a) => a.kind !== 'BUY' && open.delete(a.symbol)).map((a) => ({ ...a, title: name + a.title }));
   };
   const recent = [...others().flatMap((mode) => mustSell(s[mode], mode === 'intraday' ? 'Intraday: ' : 'Short term: ')), ...mustSell(s, '')];
@@ -334,7 +337,7 @@ const PLACE_INTRADAY = `Choose Intraday in Groww. ${PLACE_STOP} Do not move it l
 const PLACE_SHORT = 'Choose Delivery in Groww and check the live price. Right after you buy, place a GTT sell order for the stop-loss. Do not move it lower later. Sell on the exit date even if neither the stop-loss nor the target is reached.';
 function shortText(r) {
   const c = r.card;
-  return [`SHORT TERM PRACTICE: ${r.symbol}, ${r.name} (${r.action})`, `Highest price to pay: ${inr(c.max_price)}`, `Quantity: ${c.qty} (about ${inr(r.cost, 0)})`,
+  return [`SHORT TERM PRACTICE: ${r.symbol}, ${r.name} (${r.action})`, `Entry: ${inr(c.buy_level)}`, `Highest price to pay: ${inr(c.max_price)}`, `Quantity: ${c.qty} (about ${inr(r.cost, 0)})`,
     `Stop-loss GTT: ${stopOrder(r.stop_order)}`, `Target: ${inr(c.target)}`, `Max loss: ${inr(c.max_loss.total)} including charges`, `Exit by: ${exitBy(c)}`,
     r.results && `Company results: ${dayYear(r.results)}`, PLACE_SHORT].filter(Boolean).join('\n');
 }
@@ -364,9 +367,10 @@ function drawStock() {
     c ? h('dl', null, field('Stock', r.symbol), intraday || short ? field('Product in Groww', intraday ? 'Intraday' : 'Delivery') : '', field(intraday || short ? 'Entry' : 'Buy level', inr(c.buy_level)), field('Highest price to pay', inr(c.max_price)), field('Stop-loss', inr(c.stop), (intraday || short) && `${short ? 'GTT' : 'order'} limit ${inr(r.stop_order.limit)}`),
       field('Target', inr(c.target)), field('Quantity', String(c.qty), short && `about ${inr(r.cost, 0)}`), field('Max loss', inr(c.max_loss.total), `incl. ${inr(c.max_loss.charges)} charges`),
       intraday ? field('Profit at target', signed(r.target_profit.total), `after ${inr(r.target_profit.charges)} charges`) : '', field('Exit by', exitByMode(c, openMode)))
-      : r.stop !== null ? h('dl', null, r.estimate ? field(short ? 'Last close' : 'Buy level', inr(r.level)) : field(r.trade_id ? 'You paid' : 'Entry', inr(r.entry)), field('Stop-loss', inr(r.stop)), field('Target', r.target === null ? 'None' : inr(r.target), r.estimate && 'estimate'), field('Exit by', exitByMode(r, openMode)))
+      : r.stop !== null ? h('dl', null, r.estimate ? field(short ? 'Entry' : 'Buy level', inr(r.level), short && 'estimate') : field(r.trade_id ? 'You paid' : 'Entry', inr(r.entry)), field('Stop-loss', inr(r.stop), short && r.estimate && 'estimate'), field('Target', r.target === null ? 'None' : inr(r.target), r.estimate && 'estimate'), field('Exit by', exitByMode(r, openMode)))
         : h('p', { class: 'quiet' }, 'No trade levels for this stock right now.'),
     c && c.warning ? h('p', { class: 'warning' }, c.warning) : null,
+    r.filing ? h('p', { class: 'warning' }, `A serious exchange filing came out on ${dayYear(r.filing.time)}: `, out(r.filing), '. The app cannot judge it. Read it and decide whether to sell.') : null,
     short && r.results ? h('p', { class: 'warning' }, `Company results are expected on ${dayYear(r.results)}, before the exit date. The price can jump that day, past the stop-loss too. If they are weak, the app will say sell.`) : null,
     c ? h('p', null, intraday ? PLACE_INTRADAY : short ? PLACE_SHORT : PLACE_STOP) : null,
     c ? h('p', { class: 'quiet' }, intraday ? 'A sudden fall can lose more than the max loss.' : 'A gap at the open can lose more than the max loss.') : null,
@@ -390,10 +394,27 @@ function drawCompany() {
   $('stock-company').replaceChildren(h('div', { class: 'card' }, h('strong', null, 'Company check'),
     h('ul', { class: 'checks' }, c.checks.map(line)),
     c.problems.length ? h('p', { class: 'warning' }, `Some data could not be updated. ${c.problems.join('; ')}`) : null));
+  const cr = (v, unit = c.unit) => (v === null || v === undefined ? 'Not known' : `${v < 0 ? '−' : ''}${unit}${Math.abs(Math.round(v / 1e7)).toLocaleString('en-IN')} crore`);
+  const by = (n) => (n ? `${n} analyst${n === 1 ? '' : 's'}` : ''), known = (...parts) => parts.filter(Boolean).join(', ');
   $('stock-more').replaceChildren(
+    h('h3', null, 'Quarterly reports'), c.quarters.length ? table([
+      ['Quarter ending', (q) => new Date(q.end + 'T00:00:00Z').toLocaleDateString('en-GB', { month: 'short', year: 'numeric', timeZone: 'UTC' })],
+      ['Sales', (q) => cr(q.sales)], ...(c.lender ? [] : [['EBITDA', (q) => [cr(q.ebitda), sub(q.ebitda > 0 && q.sales && `${Math.round(100 * q.ebitda / q.sales)}% of sales`)]]]),
+      ['Net profit', (q) => cr(q.profit)], ['Profit per share', (q) => (q.eps === null ? 'Not known' : inr(q.eps).replace('₹', c.unit))]], c.quarters) : h('p', { class: 'quiet' }, 'Yahoo has no quarterly reports for this company.'),
+    c.quarters.length ? h('p', { class: 'quiet' }, c.lender ? 'EBITDA is left out, because it says little about banks and lenders.' : 'EBITDA is the profit before interest, tax and depreciation, here without one-off items.') : null,
+    h('h3', null, 'What analysts expect next'), c.coming.length ? table([
+      ['Results', (q) => q.name],
+      ['Profit per share', (q) => (q.eps === null ? 'Not known' : [inr(q.eps), sub(known(q.eps_ago !== null && `${inr(q.eps_ago)} a year ago`, by(q.eps_analysts)))])],
+      ['Sales', (q) => (q.sales_avg === null || q.sales_avg === undefined ? 'Not known' : [cr(q.sales_avg, '₹'), sub(known(q.same ? q.sales !== null && `${share(q.sales)} on a year ago` : 'cannot be compared with the report', by(q.sales_analysts)))])]], c.coming) : h('p', { class: 'quiet' }, 'Yahoo has no forecasts for this company.'),
+    h('p', { class: 'quiet' }, 'These are published opinions, often from a few analysts, and are often wrong. Nobody outside the company knows the real figures before they are announced.'),
+    h('h3', null, 'Block deals and large shareholders'), items(c.deals, 'None in the news and filings the app has read.'),
+    h('p', { class: 'quiet' }, 'The app sees a deal only when a newspaper or a filing reports it. For the full list, open ', out(c.deals_link), '.'),
+    h('h3', null, 'Meetings and calls with investors'), items(c.meetings, 'None announced since the app began reading filings.'),
+    h('h3', null, 'Trades by promoters and other insiders'), c.insiders.length ? table([
+      ['Date', (t) => dayYear(t.date)], ['Who', (t) => t.who], ['What', (t) => ({ Sale: 'Sold', Purchase: 'Bought' }[t.kind] || 'Received or bought')], ['Shares', (t) => t.shares.toLocaleString('en-IN')]], c.insiders) : h('p', { class: 'quiet' }, 'Yahoo shows none in the last 6 months.'),
     h('h3', null, 'Results and plans in the news'), items(c.talk, 'Nothing found about this company yet.'),
     h('h3', null, 'Filings with the exchange'), items(c.filings, c.since ? `Nothing important since ${dayYear(c.since)}, when the app began reading them.` : 'Not read yet.'),
-    h('h3', null, 'Last results'), c.results.length ? table([
+    h('h3', null, 'Results against estimates'), c.results.length ? table([
       ['Reported', (r) => dayYear(r.date)], ['Profit per share', (r) => inr(r.reported)],
       ['On a year ago', (r) => (r.growth === null ? 'Not known' : r.before < 0 ? 'Loss a year ago' : share(r.growth))],
       ['Estimate', (r) => (r.estimate === null ? 'None' : inr(r.estimate))],
@@ -476,7 +497,7 @@ function drawChart() {
   const W = box.clientWidth, H = Math.min(360, Math.max(260, W * 0.55)), right = 74, bottom = 24, top = 12;
   const all = chartData[chartKind], bars = all.slice(-Math.max(20, Math.floor((W - right) / 7)));
   if (!bars.length) return box.replaceChildren(h('p', { class: 'quiet' }, 'No candles to show yet.'));
-  const lines = [['Target', r.target, 'target'], [r.trade_id ? 'You paid' : r.entry_time ? 'Entry' : openMode === 'short' ? 'Last close' : 'Buy level', r.entry ?? r.level, 'entry'], ['Stop', r.stop, 'stop']].filter((l) => l[1]);
+  const lines = [['Target', r.target, 'target'], [r.trade_id ? 'You paid' : r.entry_time || openMode === 'short' ? 'Entry' : 'Buy level', r.entry ?? r.level, 'entry'], ['Stop', r.stop, 'stop']].filter((l) => l[1]);
   const lo = Math.min(...bars.map((b) => b.low), ...lines.map((l) => l[1])), hi = Math.max(...bars.map((b) => b.high), ...lines.map((l) => l[1]));
   const pad = (hi - lo) * 0.05 || 1, y = (v) => top + (hi + pad - v) / (hi - lo + 2 * pad) * (H - top - bottom);
   const step = (W - right) / bars.length, x = (i) => (i + 0.5) * step, bw = Math.max(2, Math.min(12, step - 2));

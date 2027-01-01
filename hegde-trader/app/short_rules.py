@@ -14,8 +14,11 @@ Stop    3 x ATR(14) below the entry.   Target  entry + 4 x risk.   Out at the cl
 
 Chosen on 2017-2021 prices and results, then checked on 2022-2026. There, five years made about 2,400 rupees on 40,000
 from price alone, 6,400 with profits and 9,200 when also selling on weak results (average of six start dates). That
-is still behind the NIFTY 50. Staying out in the days before results was tried too and did not help. The industry
-limit is a caution: it made the worst fall smaller.
+is still behind the NIFTY 50. The limit of 2 per industry is a caution: it made the worst fall smaller.
+
+Tried and left out: volume, MACD and nearness to the one-year high did worse on 2017-2021. Staying out in the days
+before results, RSI of 50 or more and buying only in the stronger industries did better there but not on 2022-2026.
+(Six start dates favoured the industry rule on 2022-2026 as well; over 83 one-year stretches it was better in only 27.)
 """
 from __future__ import annotations
 
@@ -103,6 +106,15 @@ def rank(today: dict[str, dict], last: dict[str, dict | None]) -> list[str]:
                 result("growth", 2.0), result("beat", 1.0))
     score = {s: six + year + 2 * growth + beat for s, (six, year, growth, beat) in zip(names, parts)}
     return sorted(names, key=lambda s: -score[s])
+
+
+def strong_industries(today: dict[str, dict], industry: dict[str, str]) -> set[str]:
+    """The stronger half of the industries, by the average 6-month gain of their stocks."""
+    gains: dict[str, list[float]] = {}
+    for s in sorted(today):
+        gains.setdefault(industry.get(s, ""), []).append(today[s]["gain6"])
+    order = sorted(gains, key=lambda name: -sum(gains[name]) / len(gains[name]))
+    return set(order[:(len(order) + 1) // 2])
 
 
 def weak_results(last: dict | None) -> str | None:

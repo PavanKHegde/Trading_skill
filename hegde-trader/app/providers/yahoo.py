@@ -97,6 +97,40 @@ def _known(value) -> float | None:
         return None
 
 
+def _quarters(frame) -> list[dict]:
+    """The company's quarterly reports, newest first, None where Yahoo has a gap. EBITDA is before one-off items."""
+    if frame is None or frame.empty:
+        return []
+    out = []
+    for end in sorted(frame.columns, reverse=True):
+        row = lambda name: _known(frame.loc[name, end]) if name in frame.index else None
+        out.append({"end": end.date(), "sales": row("Total Revenue"), "profit": row("Net Income"),
+                    "eps": row("Diluted EPS"), "ebitda": row("Normalized EBITDA")})
+    sales = sorted(q["sales"] for q in out if q["sales"])
+    for q in out:                                              # seen live: one quarter a hundred times too large
+        if q["sales"] and q["sales"] > 10 * sales[len(sales) // 2]:
+            q["sales"] = None
+    return [q for q in out if any(q[k] is not None for k in ("sales", "profit", "eps"))]
+
+
+def _currency(declared: str, reports: list[dict], forecast: float | None) -> str:
+    """The currency of the quarterly reports. Yahoo says dollars for Infosys, which is right, and for HCL
+    Technologies, whose reports it gives in rupees. Sales forecasts are always in rupees, so their size tells."""
+    sales = next((q["sales"] for q in reports if q["sales"]), None)
+    return "INR" if sales and forecast and sales > forecast / 10 else declared
+
+
+def _insiders(frame) -> list[dict]:
+    """Trades that insiders and large holders reported. Yahoo gives amounts in dollars, so only shares are kept."""
+    out = []
+    for r in [] if frame is None else frame.to_dict("records"):
+        shares, when, text = _known(r.get("Shares")), r.get("Start Date"), str(r.get("Text") or "")
+        if shares and hasattr(when, "date"):
+            out.append({"date": when.date(), "who": str(r.get("Insider") or ""), "shares": shares,
+                        "position": str(r.get("Position") or ""), "kind": text.split(" at price")[0].strip()})
+    return out
+
+
 class YahooProvider(Provider):
     name = "yahoo"
     label = "Yahoo Finance (unofficial, can be delayed)"
@@ -214,10 +248,17 @@ class YahooProvider(Provider):
     def company(self, symbol, name):
         def read(t):
             info, trend, changes, sales = t.info or {}, t.eps_trend, t.eps_revisions, t.revenue_estimate
+            profit = t.earnings_estimate
             cell = lambda frame, row, col: _known(frame.loc[row, col]) if row in getattr(frame, "index", ()) and \
                 col in frame.columns else None
             get = lambda key: _known(info.get(key))
             goes_ex, debt = get("exDividendDate"), get("debtToEquity")
+            quarter = lambda row: {
+                "eps": cell(profit, row, "avg"), "eps_ago": cell(profit, row, "yearAgoEps"),
+                "eps_analysts": cell(profit, row, "numberOfAnalysts"), "sales": cell(sales, row, "growth"),
+                "sales_analysts": cell(sales, row, "numberOfAnalysts"),
+                "sales_avg": cell(sales, row, "avg"), "sales_ago": cell(sales, row, "yearAgoRevenue")}
+            reports, currency = _quarters(t.quarterly_income_stmt), info.get("financialCurrency") or "INR"
             return {
                 "sales_growth": get("revenueGrowth"), "margin": get("profitMargins"), "roe": get("returnOnEquity"),
                 "debt": None if debt is None else debt / 100, "cash": get("operatingCashflow"),
@@ -227,7 +268,11 @@ class YahooProvider(Provider):
                 "ex_dividend": None if goes_ex is None else dt.datetime.fromtimestamp(goes_ex, dt.timezone.utc).date(),
                 "year_eps": cell(trend, "0y", "current"), "year_eps_before": cell(trend, "0y", "90daysAgo"),
                 "next_eps": cell(trend, "+1y", "current"), "raised": cell(changes, "0y", "upLast30days"),
-                "cut": cell(changes, "0y", "downLast30days"), "sales_next": cell(sales, "+1y", "growth")}
+                "cut": cell(changes, "0y", "downLast30days"), "sales_next": cell(sales, "+1y", "growth"),
+                "quarter": quarter("0q"), "quarter_after": quarter("+1q"), "shares": get("sharesOutstanding"),
+                "currency": currency, "quarters": reports,
+                "quarters_currency": _currency(currency, reports, cell(sales, "0q", "avg")),
+                "insider_trades": _insiders(t.insider_transactions)}
 
         return {**self._about(symbol, read), "calls": self._about(symbol, lambda t: self._search(name, t.ticker))}
 
