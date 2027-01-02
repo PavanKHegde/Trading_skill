@@ -144,6 +144,13 @@ def five_from_one(ones: list[dict]) -> list[dict]:
     return out
 
 
+def day_from_five(candles: list[dict]) -> dict:
+    """One finished day's 5-minute candles as a daily one. Its close is the last trade, not the official close."""
+    return {"date": candles[0]["t"].date(), "open": candles[0]["open"], "high": max(c["high"] for c in candles),
+            "low": min(c["low"] for c in candles), "close": candles[-1]["close"],
+            "volume": sum(c["volume"] for c in candles)}
+
+
 def is_complete(c: dict, candles: list[dict], now: dt.datetime, max_delay: dt.timedelta) -> bool:
     """A candle is finished when a later one exists, or when even delayed data must cover its end."""
     return candles[-1]["t"] > c["t"] or now >= c["t"] + CANDLE + max_delay

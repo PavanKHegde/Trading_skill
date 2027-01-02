@@ -88,6 +88,8 @@ ACTIONS = {
     "/api/sold": lambda e, b: e.sold(_whole(b, "trade_id", "trade"), _number(b, "price", "price"), _time(b)),
     "/api/remove-trade": lambda e, b: e.remove_trade(_whole(b, "trade_id", "trade")),
     "/api/stop-placed": lambda e, b: e.stop_placed(_whole(b, "trade_id", "trade")),
+    "/api/check": lambda e, b: e.check(b.get("name")),
+    "/api/uncheck": lambda e, b: e.uncheck(_symbol(b)),
     "/api/watchlist": lambda e, b: e.set_watchlist(b.get("symbols")),
     "/api/demo": lambda e, b: e.demo_step(str(b.get("step"))),
 }
@@ -150,6 +152,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._reply(200, {**self.engine.state(), "short": short.view() if short else SHORT_OFF})
         if url.path == "/api/company":
             return self._reply(200, _book(self.engine, "short").company(parse_qs(url.query).get("symbol", [""])[0]))
+        if url.path == "/api/analysis":
+            symbol = parse_qs(url.query).get("symbol", [""])[0]
+            return self._reply(200, _book(self.engine, "intraday").analysis(symbol))
         if url.path == "/api/chart":
             return self._reply(200, self._chart(parse_qs(url.query)))
         self._reply(404, {"error": "Not found"})

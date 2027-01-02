@@ -11,10 +11,10 @@ from app.intraday import IntradayEngine
 from app.store import Store
 from tests import app_helpers
 from tests.app_helpers import DAY, DayRig, Rig, after, at
-from tests.test_app_intraday import CFG, MORNING, NEXT, bar, broken_out, owned
+from tests.test_app_intraday import CFG, SIGNAL, bar, decided, owned
 
 
-# ------------------------------------------------------------------ prices an order accepts, and worth its charges
+# ------------------------------------------------------------------ prices an order accepts
 @pytest.mark.parametrize("price, stepped", [
     (187.236, 187.23), (836.73, 836.7), (700.98, 700.95), (1219.35, 1219.3), (4187.55, 4187.5), (12345.6, 12345)])
 def test_prices_can_be_typed_into_an_order(price, stepped):
@@ -23,28 +23,16 @@ def test_prices_can_be_typed_into_an_order(price, stepped):
 
 def test_stop_order_and_levels_use_valid_steps():
     assert ir.stop_order(1219.3) == {"trigger": 1219.3, "limit": 1213.2}
-    p = ir.levels(1223.5, 1219.35)
-    assert (p["stop"], p["target"], p["max_price"]) == (1219.3, 1231.9, 1224.5)
+    p = ir.levels(1223.5, 8.3)
+    assert (p["stop"], p["target"], p["max_price"]) == (1219.3, 1231.9, 1223.9)
 
 
-@pytest.mark.parametrize("high, low", [(1004, 996), (1010, 990), (1001, 999), (302.5, 300), (4215, 4165), (1955, 1940)])
-def test_buy_level_is_the_first_price_worth_its_charges(high, low):
-    box = {"high": high, "low": low, "middle": rules.r2((high + low) / 2)}
-    step, prices, x = ir.price_step(high), [], high
-    while x <= high + (high - low) / 2 + 1e-6:
-        prices.append(rules.r2(x))
-        x += step
-    good = [p for p in prices if ir.worth_it(ir.levels(p, box["middle"]),
-                                             rules.quantity(p, ir.to_step(box["middle"]), CFG))]
-    assert ir.buy_level(box, CFG) == (good[0] if good else None)
-
-
-def test_too_small_a_range_is_no_trade():
-    rig = DayRig()
-    flat = [bar(t, 1000, 1001, 999.5, 1000) for t in ("09:15", "09:20", "09:25")]
-    rig.provider.five["TCS"] = [*flat, bar("09:30", 1000, 1000, 1000, 1000), bar("09:35", 1000, 1000, 1000, 1000)]
-    row = rig.to(at("09:36")).row()
-    assert row["action"] == NO_TRADE and "charges would eat the profit" in row["reason"] and row["level"] is None
+def test_the_most_i_can_lose_stays_within_the_risk_limit():
+    for entry, move in ((187.3, 9.1), (1006, 20), (4215, 200), (7990, 390)):
+        p = ir.levels(entry, move)
+        qty = rules.quantity(p["entry"], p["stop"], CFG)
+        assert qty and qty * p["entry"] <= 8000 and qty * p["risk"] <= 400
+        assert p["entry"] < p["max_price"] < p["target"]
 
 
 # ------------------------------------------------------------------ safety checks
@@ -81,11 +69,11 @@ def test_buy_sell_gap(quote, ok):
 def test_results_day_and_big_event_stop_signals(monkeypatch):
     rig = DayRig()
     rig.provider.results["TCS"] = [DAY]
-    rig.provider.five["TCS"] = [*MORNING, NEXT]
-    row = rig.to(at("09:40")).row()
+    rig.provider.five["TCS"] = SIGNAL
+    row = rig.to(at("10:15")).row()
     assert row["action"] == NO_TRADE and "Due or out on 10 Dec 2026" in row["reason"] and rig.day_store.signals() == []
     monkeypatch.setitem(checks.EVENT_DAYS, DAY, "RBI policy decision")
-    other = broken_out()
+    other = decided()
     assert other.row()["action"] == NO_TRADE and "RBI" in other.engine.state()["intraday"]["event"]
     assert Rig.row(other)["action"] == BUY                                             # swing is not affected
 
@@ -105,65 +93,65 @@ def test_results_dates_are_asked_once_a_day_and_remembered():
 
 def test_unknown_results_date_is_shown_but_does_not_block():
     rig = DayRig()
-    rig.provider.results, rig.provider.five["TCS"] = None, [*MORNING, NEXT]
-    row = rig.to(at("09:40")).row()
+    rig.provider.results, rig.provider.five["TCS"] = None, SIGNAL
+    row = rig.to(at("10:15")).row()
     assert row["action"] == BUY and {"name": "Company results", "ok": None, "text": "Next results date not known"} \
         in row["checks"]
 
 
 def test_buy_waits_for_the_buy_sell_gap():
     rig = DayRig()
-    rig.provider.five["TCS"] = [*MORNING, NEXT]
+    rig.provider.five["TCS"] = SIGNAL
     rig.provider.quotes["TCS"] = {"bid": 1003, "ask": 1006}
-    row = rig.to(at("09:40")).row()
+    row = rig.to(at("10:15")).row()
     assert row["action"] == HOLD and "too wide" in row["reason"] and "don't buy" in row["reason"]
     assert [a for a in rig.day_store.alerts() if a["kind"] == "BUY"] == []
     rig.provider.quotes["TCS"] = {"bid": 1005.9, "ask": 1006}
-    assert rig.to(at("09:41")).row()["action"] == BUY                                  # asked again each minute
+    assert rig.to(at("10:16")).row()["action"] == BUY                                  # asked again each minute
     assert len([a for a in rig.day_store.alerts() if a["kind"] == "BUY"]) == 1
     rig.provider.quotes = None
-    row = rig.to(at("09:41") + dt.timedelta(seconds=30)).row()
+    row = rig.to(at("10:16") + dt.timedelta(seconds=30)).row()
     assert row["action"] == BUY and row["checks"][-1]["ok"] is None                    # shown as not known
 
 
 # ------------------------------------------------------------------ daily limits and the stop-loss order
 def test_daily_trade_count():
-    names = [f"S{i}" for i in range(6)]
+    names = ["TCS", "INFY", "ITC", "LT", "SBIN", "WIPRO"]
     rig = DayRig(symbols=names)
-    rig.provider.five = {s: [*MORNING, NEXT] for s in names}
-    rig.to(at("09:40"))
+    rig.provider.five = {s: list(SIGNAL) for s in names}
+    rig.to(at("10:15"))
     ids = {s["symbol"]: s["id"] for s in rig.day_store.signals()}
     for s in names[:5]:
-        rig.intraday.bought(s, 1006, 1, at("09:40"), signal_id=ids[s], save=True)
-    row, today = rig.row("S5"), rig.engine.state()["intraday"]["today"]
+        rig.intraday.bought(s, 1006, 1, at("10:15"), signal_id=ids[s], save=True)
+    row, today = rig.row("WIPRO"), rig.engine.state()["intraday"]["today"]
     assert row["action"] == HOLD and "5 intraday trades today, your daily limit" in row["reason"]
     assert (today["trades"], today["max_trades"], today["loss_limit"]) == (5, 5, 800)
-    out = rig.intraday.bought("S5", 1006, 1, at("09:40"), signal_id=ids["S5"])
+    out = rig.intraday.bought("WIPRO", 1006, 1, at("10:15"), signal_id=ids["WIPRO"])
     assert "goes past it" in out["warnings"][0]                                        # a real purchase can be recorded
 
 
 def test_daily_loss_limit_counts_open_trades_and_charges():
     rig = DayRig(symbols=("TCS", "INFY"))
-    rig.provider.five = {"TCS": [*MORNING, NEXT], "INFY": [*MORNING, NEXT]}
-    rig.to(at("09:40"))
+    rig.provider.five = {"TCS": list(SIGNAL), "INFY": list(SIGNAL)}
+    rig.to(at("10:15"))
     ids = {s["symbol"]: s["id"] for s in rig.day_store.signals()}
-    rig.intraday.bought("TCS", 1006, 100, at("09:40"), signal_id=ids["TCS"], save=True)
+    rig.intraday.bought("TCS", 1006, 80, at("10:15"), signal_id=ids["TCS"], save=True)
     assert rig.row("INFY")["action"] == BUY
-    rig.provider.five["TCS"].append(bar("09:41", 1005, 1005, 998, 998.5))
-    rig.provider.five["INFY"].append(bar("09:41", 1006, 1006, 1006, 1006))
-    row = rig.to(at("09:41")).row("INFY")
+    rig.provider.five["TCS"].append(bar("10:16", 1005, 1005, 996.5, 996.5))
+    rig.provider.five["INFY"].append(bar("10:16", 1006, 1006, 1006, 1006))
+    row = rig.to(at("10:16")).row("INFY")
     assert row["action"] == HOLD and "past your daily limit of ₹800.00" in row["reason"]
     assert rig.engine.state()["intraday"]["today"]["net"] < -750
 
 
 def test_stop_loss_order_is_asked_for_until_confirmed():
-    rig = owned(bar("09:41", 1006, 1006, 1006, 1006), bar("09:42", 1006, 1006, 1006, 1006))
+    rig = owned(bar("10:16", 1006, 1006, 1006, 1006), bar("10:17", 1006, 1006, 1006, 1006))
     row = rig.row()
-    assert row["stop_needed"] and "trigger ₹1,000.00, limit ₹995.00" in row["reason"]
-    rig.to(at("09:42"))
+    assert row["stop_needed"] and "trigger ₹996.00, limit ₹991.00" in row["reason"]
+    rig.to(at("10:17"))
     assert rig.day_store.alerts()[0]["title"] == "Place your stop-loss: TCS"
     rig.intraday.stop_placed(1)
-    row = rig.to(at("09:43")).row()
+    row = rig.to(at("10:18")).row()
     assert row["action"] == HOLD and "stop_needed" not in row and "Keep the stop-loss" in row["reason"]
     assert len([a for a in rig.day_store.alerts() if a["kind"] == "CHECK"]) == 1
     with pytest.raises(UserError):
@@ -171,10 +159,10 @@ def test_stop_loss_order_is_asked_for_until_confirmed():
 
 
 def test_a_trade_entered_again_after_removal_still_gets_its_alerts():
-    rig = owned(bar("09:41", 1000, 1000, 999, 999))
-    rig.to(at("09:41"))
+    rig = owned(bar("10:16", 1000, 1000, 995, 995))
+    rig.to(at("10:16"))
     rig.intraday.remove_trade(1)
-    rig.intraday.bought("TCS", 1006.5, 7, at("09:40"), signal_id=1, save=True)
+    rig.intraday.bought("TCS", 1006.5, 7, at("10:15"), signal_id=1, save=True)
     assert rig.day_store.trades()[0]["id"] == 1 and rig.row()["action"] == SELL
     assert len([a for a in rig.day_store.alerts() if a["kind"] == "SELL"]) == 2
 

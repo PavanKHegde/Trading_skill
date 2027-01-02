@@ -81,6 +81,19 @@ def for_day(day: dt.date, daily: list[dict] | None, first_open: float | None, da
     return out if first_open is None else [*out, opening_gap(daily, first_open)]
 
 
+def size(known: bool) -> dict:
+    return _check("Company size", known, "In the NIFTY 100 or Midcap 150" if known else
+                  "Not in the NIFTY 100 or Midcap 150. The rules lost money on smaller companies")
+
+
+def filing(serious: dict | None, known: bool) -> dict:
+    """Only for stocks checked by name. NSE's feed holds the latest day, so older filings can be missing."""
+    if serious:
+        return _check("Exchange filings", False, f"Read this first: {serious['title'][:160]}")
+    return _check("Exchange filings", True if known else None,
+                  "No warning in the latest filings" if known else "NSE's feed could not be read")
+
+
 def failed(checks: list[dict]) -> dict | None:
     return next((c for c in checks if c["ok"] is False), None)
 

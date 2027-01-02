@@ -152,7 +152,7 @@ class Engine:
             try:
                 symbols = self._symbols()
                 if self.intraday:
-                    symbols += [s for s in self.intraday.store.tracked_symbols() if s not in symbols]
+                    symbols += [s for s in self.intraday.also_needed() if s not in symbols]
                 due, five_due = self._daily_due(symbols, now), self._five_due(symbols, now)
                 asked = bool(due or five_due)
                 self._next_try = self._clock() + (self._pause(now) if asked else min(self.interval, 15))
@@ -194,6 +194,12 @@ class Engine:
             except ValueError as e:
                 self._setup_error = str(e)
             return asked
+
+    def fetch_soon(self) -> None:
+        """A stock was just added, so do not wait for the next minute, unless the provider asked us to slow down."""
+        with self._fetching:
+            if not self._backoff:
+                self._next_try = float("-inf")
 
     def _ask_daily(self, symbols: list[str]) -> tuple[dict[str, list[dict]], dict[str, str]]:
         return self.provider.daily(symbols)
@@ -805,6 +811,12 @@ class Engine:
 
     def stop_placed(self, trade_id: int) -> None:
         raise UserError("Only intraday trades ask for this")
+
+    def check(self, text: str) -> dict:
+        raise UserError("Only the Intraday tab checks a stock by name")
+
+    def uncheck(self, symbol: str) -> None:
+        raise UserError("Only the Intraday tab checks a stock by name")
 
     def remove_trade(self, trade_id: int) -> None:
         with self._lock:

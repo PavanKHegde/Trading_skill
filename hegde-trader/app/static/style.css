@@ -58,6 +58,20 @@ summary { cursor: pointer; padding: 8px 0; font-weight: 600; }
 form { display: grid; gap: 10px; max-width: 560px; }
 form button { justify-self: start; }
 
+#i-check { margin: 16px 0 8px; }
+#i-check label { font-weight: 600; }
+.ask-row { display: flex; gap: 8px; }
+.ask-row button { flex: none; }
+#i-checked { align-items: center; margin-bottom: 8px; }
+#i-checked button[aria-pressed=true] { background: var(--ink); color: var(--bg); }
+.analysis h3 { margin: 0; font-size: 20px; }
+.analysis h4 { margin: 20px 0 4px; font-size: 16px; }
+.verdict { font-size: 17px; margin-top: 10px; }
+.two { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 4px 28px; }
+.exits { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.exits + .quiet { margin-top: 10px; }
+.exits .sub { display: block; color: var(--quiet); font-size: 14px; }
+
 .scroll { overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
 th { text-align: start; font-weight: 600; color: var(--quiet); padding: 8px 10px 8px 0; border-bottom: 1px solid var(--line); vertical-align: bottom; }

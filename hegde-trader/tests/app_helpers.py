@@ -81,7 +81,7 @@ class FakeProvider(Provider):
     def __init__(self, now):
         self.time, self.daily_data, self.five, self.ones, self.fail = now, {}, {}, {}, None
         self.errors, self.calls, self.results, self.quotes = {}, [], None, None
-        self.reports, self.figures = None, {}
+        self.reports, self.figures, self.names = None, {}, {}
 
     def now(self):
         return self.time
@@ -117,6 +117,12 @@ class FakeProvider(Provider):
             raise ProviderError("Yahoo request failed")
         return {**NO_FIGURES, **self.figures[symbol]}
 
+    def find(self, text):
+        self.calls.append(("find", text))
+        if self.names is None:
+            raise ProviderError("Yahoo request failed")
+        return {s: n for s, n in self.names.items() if text.lower() in n.lower()}
+
     def quote(self, symbol):
         self.calls.append(("quote", symbol))
         if self.quotes is None:
@@ -148,7 +154,8 @@ class Rig:
         self.clock = 0.0
         self.engine = Engine(self.provider, self.store, clock=lambda: self.clock)
         self.day_store = Store(":memory:", "yahoo")
-        self.intraday = IntradayEngine(self.engine, self.day_store) if self.with_intraday else None
+        self.feeds = Feeds()
+        self.intraday = IntradayEngine(self.engine, self.day_store, self.feeds) if self.with_intraday else None
 
     def to(self, now: dt.datetime):
         self.provider.time = now
@@ -202,7 +209,6 @@ class ShortRig(Rig):
         self.provider.results = {}
         self.provider.reports = {s: quarters() for s in self.stocks}
         self.provider.figures = {s: {} for s in self.stocks}
-        self.feeds = Feeds()
         self.short_store = short_store or Store(":memory:", "yahoo")
         self.short = ShortTermEngine(self.engine, self.short_store, self.stocks, self.feeds)
 

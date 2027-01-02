@@ -54,6 +54,10 @@ class Provider(abc.ABC):
         """Growth, debt, forecasts and results-call summaries of one company; None for what is not known."""
         raise ProviderError(f"{self.label} has no company figures")
 
+    def find(self, text: str) -> dict[str, str]:
+        """{NSE symbol: company name} for a name as people type it, best match first. Only for intraday."""
+        raise ProviderError(f"{self.label} cannot look up a company name")
+
     def quote(self, symbol: str) -> dict | None:
         """{"bid", "ask"} now, or None when either is missing. Only for intraday."""
         raise ProviderError(f"{self.label} has no buy and sell prices")

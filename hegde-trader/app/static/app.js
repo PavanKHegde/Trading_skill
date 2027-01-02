@@ -1,7 +1,7 @@
 'use strict';
 {
 const $ = (id) => document.getElementById(id);
-let state = null, lastGood = 0, openSymbol = null, openMode = 'swing', chartKind = 'daily', chartData = null, company = null, timer = null;
+let state = null, lastGood = 0, checked = null, openSymbol = null, openMode = 'swing', chartKind = 'daily', chartData = null, company = null, timer = null;
 
 /* ---------------------------------------------------------------- small helpers */
 // Everything reaches the page as text nodes, never as markup.
@@ -82,7 +82,7 @@ function rowsTable(rows, mode = 'swing') {
     ['Price', (r) => (r.price ? [inr(r.price.value), sub(priceAge(r.price)), sub(r.price.label)] : 'No price')],
     ['Buy level', (r) => inr(r.level)],
     ['Entry time', (r) => (!r.entry_time ? '' : r.trade_id ? [`Bought ${when(r.entry_time)}`, sub(`at ${inr(r.entry)}`)]
-      : [`${intraday ? 'Broke out' : 'Crossed'} ${when(r.entry_time)}`, sub(r.detected_at && `Detected ${when(r.detected_at)}`), sub(r.entry && `Entry ${inr(r.entry)}`)])],
+      : [`${intraday ? 'Signal' : 'Crossed'} ${when(r.entry_time)}`, sub(r.detected_at && `Detected ${when(r.detected_at)}`), sub(r.entry && `Entry ${inr(r.entry)}`)])],
     ['Stop-loss', (r) => inr(r.stop)],
     ['Target', (r) => [r.trade_id && r.target === null ? 'None' : inr(r.target), guess(r)]],
     ['Exit by', (r) => exitByMode(r, mode)],
@@ -129,7 +129,8 @@ const stopButton = (r) => h('button', { type: 'button', class: 'small', onclick:
 const MARKS = { true: ['✓', 'OK'], false: ['✕', 'Not OK'], null: ['?', 'Not known'] };
 function checkList(list) {
   const item = (c) => h('li', { class: c.ok === false ? 'no' : c.ok ? 'yes' : 'ask' }, h('span', { class: 'mark', role: 'img', 'aria-label': MARKS[c.ok][1] }, MARKS[c.ok][0]), h('span', null, h('strong', null, c.name + ': '), c.text));
-  return h('div', { class: 'card' }, h('strong', null, 'Safety checks'), h('ul', { class: 'checks' }, [...list, { name: 'News', ok: null, text: 'Not checked by the app. Look at the stock in Groww before you buy' }].map(item)));
+  const read = list.some((c) => c.name === 'Exchange filings');
+  return h('div', { class: 'card' }, h('strong', null, 'Safety checks'), h('ul', { class: 'checks' }, [...list, { name: 'News', ok: null, text: `${read ? 'Headlines are listed on the Intraday tab, and the app does not judge them' : 'Not checked by the app'}. Look at the stock in Groww before you buy` }].map(item)));
 }
 
 function stats(items) { return h('div', { class: 'stats' }, items.map(([k, v]) => h('div', null, h('b', null, v), k))); }
@@ -204,7 +205,7 @@ function drawRecord(rec, box, mode) {
     rec.signals.length ? table([
       ['Stock', (r) => [h('strong', null, r.symbol), sub(r.skipped ? 'You skipped it' : '')]],
       ['Status', (r) => names[r.status]],
-      [intraday ? 'Broke out' : short ? 'Signal' : 'Crossed', (r) => [`${day(r.entry_time)}, ${hm(r.entry_time)}`, sub(`Detected ${day(r.detected_at)}, ${hm(r.detected_at)}`)]],
+      [intraday || short ? 'Signal' : 'Crossed', (r) => [`${day(r.entry_time)}, ${hm(r.entry_time)}`, sub(`Detected ${day(r.detected_at)}, ${hm(r.detected_at)}`)]],
       ['Entry', (r) => inr(r.entry)], ['Stop-loss', (r) => inr(r.stop)], ['Target', (r) => inr(r.target)], ['Qty', (r) => String(r.qty)],
       ['Exit', (r) => (r.exit_price === null ? sub(r.exit_reason) || '' : [`${inr(r.exit_price)}, ${day(r.exit_time)}, ${hm(r.exit_time)}`, sub(r.exit_reason)])],
       ['Result', (r) => resultCell(r.result)],
@@ -222,11 +223,73 @@ function drawIntraday(s, loading) {
   $('i-today').replaceChildren(...(!t ? [] : t.stop ? [h('strong', null, 'Stop for today. '), `${t.stop}. No more buy signals until tomorrow.`]
     : [`Your trades today: ${t.trades} of ${t.max_trades}. Result so far: ${signed(t.net)}. The app stops buy signals at a loss of ${inr(t.loss_limit, 0)}.`]));
   $('i-practice').replaceChildren(h('strong', null, 'Practice only. '), 'Follow these signals on paper before you use real money. ' + (p && p.trades
-    ? `Over the last ${p.sessions} trading days on these ${p.stocks} stocks, the same rules and checks made ${p.trades} trades, won ${Math.round(100 * p.wins / p.trades)}% and ${p.net < 0 ? 'lost' : 'made'} ${inr(Math.abs(p.net), 0)} after charges.` : ''));
+    ? `Over the last ${p.sessions} trading days on these ${p.stocks} stocks, the same rules and checks found ${p.trades} trade${p.trades === 1 ? '' : 's'}, won ${p.wins} and ${p.net < 0 ? 'lost' : 'made'} ${inr(Math.abs(p.net), 0)} after charges.` : p ? `Over the last ${p.sessions} trading days these rules found no trade in these ${p.stocks} stocks.` : '') + (s.tested && p && p.trades < 30 ? ` That is too little to judge them. In ${s.tested.years}, ${s.tested.trades} trades in large and mid-sized companies came out at about break-even.` : ''));
   $('i-rows').replaceChildren(loading ? h('p', null, 'Getting the first prices…') : rowsTable(s.rows, 'intraday'));
   $('i-rows').classList.remove('off');
+  drawChecked(s.checked || []);
+  loadAnalysis();
   drawTrades(s.trades, $('i-trades'), 'intraday'); drawRecord(s.record, $('i-record'), 'intraday');
 }
+
+/* ---------------------------------------------------------------- one stock checked by name (intraday) */
+function say(text) { $('i-check-msg').hidden = !text; $('i-check-msg').textContent = text || ''; }
+function checkStock(name) {
+  const button = $('i-check').querySelector('button');
+  button.disabled = true;
+  $('i-choices').hidden = true;
+  say(`Reading prices, results dates and news for “${name}”. This takes about 10 seconds.`);
+  post('/api/check', { mode: 'intraday', name }).then((x) => {
+    if (!x.choices) { $('i-name').value = ''; say(''); showAnalysis(x.symbol); return load(); }
+    say('Which one do you mean?');
+    $('i-choices').hidden = false;
+    $('i-choices').replaceChildren(...x.choices.map((c) => h('button', { type: 'button', onclick: () => checkStock(c.symbol) }, `${c.name} (${c.symbol})`)));
+  }).catch((e) => say(e.message)).finally(() => { button.disabled = false; });
+}
+function showAnalysis(symbol) {
+  checked = symbol;
+  $('i-analysis').replaceChildren(symbol ? h('p', null, `Reading ${symbol}…`) : '');
+  drawChecked(state.intraday.checked || []);
+  loadAnalysis();
+}
+function loadAnalysis() {
+  const symbol = checked;
+  if (!symbol) return;
+  fetch(`/api/analysis?symbol=${encodeURIComponent(symbol)}`).then((r) => r.json()).then((d) => {
+    if (checked !== symbol) return;
+    if (d.error) { checked = null; $('i-analysis').replaceChildren(h('p', { class: 'warning' }, d.error)); } else drawAnalysis(d);
+  }, () => {});
+}
+function drawChecked(list) {
+  $('i-checked').hidden = !list.length;
+  $('i-checked').replaceChildren(h('span', { class: 'quiet' }, 'Following until the session ends:'), ...list.map((c) =>
+    h('button', { type: 'button', class: 'small', 'aria-pressed': String(c.symbol === checked), onclick: () => showAnalysis(c.symbol) }, c.symbol)));
+}
+function drawAnalysis(d) {
+  const r = state.intraday.rows.find((x) => x.symbol === d.symbol), all = d.factors, n = (ok) => all.filter((f) => f.ok === ok).length, t = d.tested;
+  const line = (x) => h('li', { class: x.ok === false ? 'no' : x.ok ? 'yes' : 'ask' }, h('span', { class: 'mark', role: 'img', 'aria-label': { true: 'In favour', false: 'Against', null: 'Not known' }[x.ok] }, MARKS[x.ok][0]), h('span', null, h('strong', null, x.name + ': '), x.text));
+  const groups = [...new Set(all.map((f) => f.group))];
+  const stop = () => post('/api/uncheck', { mode: 'intraday', symbol: d.symbol }).then(() => { showAnalysis(null); return load(); }, (e) => say(e.message));
+  $('i-analysis').replaceChildren(h('article', { class: 'card analysis' },
+    h('h3', null, d.name === d.symbol ? d.symbol : `${d.name} (${d.symbol})`),
+    r && r.price ? h('p', { class: 'quiet' }, `${inr(r.price.value)}. ${priceAge(r.price)}. ${r.price.label}`) : null,
+    h('p', { class: 'verdict' }, tag(d.action), r && practice(r, 'intraday'), ' ', h('strong', null, d.title + '. '), d.reason + (/[.!?]$/.test(d.reason) ? '' : '.')),
+    h('div', { class: 'two' },
+      h('div', null, h('h4', null, 'When to buy'), h('p', null, d.buy || (d.action === 'WAIT' ? 'The entry price appears here once the buy level is set.' : 'No entry right now.'))),
+      h('div', null, h('h4', null, 'When to sell, whichever comes first'), d.exits.length
+        ? [h('ul', { class: 'exits' }, d.exits.map((x) => h('li', null, h('strong', null, x.price === null ? x.name : `${x.name} ${inr(x.price)}`), sub(x.text)))), r && r.estimate ? h('p', { class: 'quiet' }, 'These are estimates. The final prices come with the buy signal.') : null]
+        : h('p', null, 'The exit prices appear together with the entry price.'))),
+    h('div', { class: 'buttons' }, h('button', { type: 'button', onclick: () => openStock(d.symbol, false, 'intraday') }, r && r.card ? 'Trade card and chart' : 'Levels and chart'), h('button', { type: 'button', onclick: stop }, 'Stop following')),
+    h('h4', null, `Factors: ${n(true)} in favour, ${n(false)} against${n(null) ? `, ${n(null)} not known` : ''}`),
+    h('p', { class: 'quiet' }, 'This is not a score. In tests, stocks with more factors in favour did no better.'),
+    h('div', { class: 'two' }, groups.map((g) => h('div', null, h('strong', null, g), h('ul', { class: 'checks' }, all.filter((f) => f.group === g).map(line))))),
+    all.some((f) => f.group === 'Today') ? null : h('p', { class: 'quiet' }, 'Today’s factors, such as volume and the day’s average price, appear after the first 5 minutes of trading.'),
+    h('h4', null, 'Safety checks: one ✕ means no trade'), h('ul', { class: 'checks' }, d.checks.map(line)),
+    h('h4', null, 'Prices to know'), h('dl', null, d.prices.map((p) => field(p.name, inr(p.value)))),
+    h('h4', null, 'News and filings'), items(d.news, 'No headline or filing of the last 3 days names this company.'),
+    d.problems.length ? h('p', { class: 'quiet' }, `Some news could not be read. ${d.problems.join('; ')}`) : null,
+    h('p', { class: 'warning' }, h('strong', null, 'Practice only. '), `In ${t.years} these entry and exit rules made ${t.trades} trades in large and mid-sized companies. ${t.won_pct}% made money, and after charges the average was ${percent(t.average)}, so about break-even. They are built to avoid bad trades and are not proven to earn. Follow them on paper first.`)));
+}
+$('i-check').onsubmit = (e) => { e.preventDefault(); checkStock($('i-name').value.trim()); };
 
 function drawShort(s) {
   $('s-off').hidden = s.enabled;
@@ -284,7 +347,7 @@ function draw() {
 /* ---------------------------------------------------------------- notifications */
 function notify() {
   notifyBook('swing', state.provider.name, state.provider.demo ? 'DEMO: ' : '', 15);
-  if (state.intraday.enabled) notifyBook('intraday', state.provider.name + '-intraday', 'Intraday practice: ', 5);
+  if (state.intraday.enabled) notifyBook('intraday', state.provider.name + '-intraday', 'Intraday practice: ', 10);
   if (state.short.enabled) notifyBook('short', state.provider.name + '-short', 'Short term practice: ', 60);
 }
 function notifyBook(mode, name, prefix, buyMinutes) {
@@ -567,6 +630,7 @@ function lost() {
   $('rows').classList.add('off');
   if (state.intraday.enabled) $('i-rows').replaceChildren(rowsTable(state.intraday.rows, 'intraday'));
   $('i-rows').classList.add('off');
+  if (checked) $('i-analysis').replaceChildren(h('p', { class: 'warning' }, 'The app stopped updating, so this stock check is hidden.'));
   if (state.short.enabled) $('s-rows').replaceChildren(shortTable(state.short.rows));
   $('s-rows').classList.add('off');
   if (openSymbol) drawStock();

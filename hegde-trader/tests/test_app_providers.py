@@ -309,3 +309,16 @@ def test_groww_api_is_gone_from_the_repo():
     assert not (ROOT / "shared" / "brokers" / "groww_api_adapter.py").exists()
     for name in ("requirements.txt", "pyproject.toml", "shared/data_provider.py", "shared/workspace.py"):
         assert not re.search(r"growwapi|groww_api|GROWW_(AUTH|API)", (ROOT / name).read_text(encoding="utf-8")), name
+
+
+def test_yahoo_finds_nse_stocks_by_name():
+    found = [{"symbol": "INFY", "quoteType": "EQUITY", "longname": "Infosys Limited"},
+             {"symbol": "INFY.NS", "quoteType": "EQUITY", "longname": "Infosys Limited"},
+             {"symbol": "M&M.NS", "quoteType": "EQUITY", "shortname": "MAHINDRA"}, {"symbol": "X.NS", "quoteType": "ETF"}]
+    assert YahooProvider(find=lambda text: found).find("infosys") == {"INFY": "Infosys Limited", "M&M": "MAHINDRA"}
+
+    def down(text):
+        raise OSError("timeout")
+
+    with pytest.raises(ProviderError, match="timeout"):
+        YahooProvider(find=down).find("infosys")

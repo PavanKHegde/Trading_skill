@@ -1,30 +1,46 @@
 """The Intraday screen: its own rules, signals, trades and record, on the swing engine's prices.
 
-It never fetches. The swing engine asks for one batch a minute and calls `_process` here afterwards.
+It never fetches prices by itself. The swing engine asks for one batch a minute and calls `_process` here afterwards.
+A stock checked by name joins that batch for the rest of the session, with the same rules, signals and alerts as the
+watchlist. Only its exchange filings can stop a signal; the factors of `intraday_factors` inform.
 """
 from __future__ import annotations
 
 import datetime as dt
+import json
+import re
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
-from shared.charges_calc import inr
-from shared.india_constants import IST, MARKET_CLOSE
-from shared.market_calendar import is_trading_day, next_trading_day
+from shared import symbols as sym
+from shared.charges_calc import breakeven_sell, inr
+from shared.india_constants import IST, MARKET_CLOSE, MARKET_OPEN
+from shared.market_calendar import is_trading_day, next_trading_day, previous_trading_day
 from shared.workspace import home, load_config, read_json, write_json
 
+from . import feeds, midcap150, nifty100, rules
 from . import intraday_checks as checks
+from . import intraday_factors as factors
 from . import intraday_rules as ir
-from . import rules
-from .engine import FRESH, HOLD, NO_TRADE, STALE, TOO_EXPENSIVE, URGENCY, WAIT, Engine, UserError, _day, _summary
+from .engine import (BUY, EXIT, FRESH, HOLD, MISSED, NO_TRADE, SELL, STALE, TOO_EXPENSIVE, URGENCY, WAIT, Engine, UserError,
+                     _day, _hm, _summary)
 from .providers import ProviderError
 from .store import Store
 
-BUY_WITHIN = dt.timedelta(minutes=5)         # after the breakout candle closed; later entries are chasing
+BUY_WITHIN = dt.timedelta(minutes=10)        # after 10:15; later entries are chasing
+HOUR_LATE = dt.time(10, 20)                  # the first hour's last candle has arrived by here
 SELL_FROM = dt.time(15, 0)                   # my own trades: ask a little before 15:05, selling takes time
 RESULTS_RETRY = 1800                         # seconds
 RESULTS_KEPT = 7                             # days a results date is trusted when Yahoo cannot be asked
 REMIND_STOP = dt.timedelta(minutes=2)
-NO_BREAKOUT = "The first 15 minutes moved too little: charges would eat the profit"
 SPLIT = "Share split or bonus: the saved levels no longer apply"
+INDEX, VIX = "NIFTY", "INDIAVIX"
+MAX_CHECKED = 10                             # stocks followed besides the watchlist
+MAX_CHOICES = 8
+NEWS_EVERY, NEWS_KEPT = dt.timedelta(minutes=30), dt.timedelta(days=3)
+LAST_CANDLE = dt.time(15, 20)                # a finished day has a 5-minute candle from here or later
+TITLES = {SELL: "Sell now in Groww", BUY: "Buy now", EXIT: "This signal is over. Do not buy", WAIT: "Wait. Do not buy yet",
+          STALE: "Wait for fresh prices", NO_TRADE: "Do not buy", MISSED: "Too late. Do not buy"}
 
 
 def _feed(name: str) -> property:
@@ -39,7 +55,7 @@ class IntradayEngine(Engine):
     _five, _minute, _daily, _five_at = _feed("_five"), _feed("_minute"), _feed("_daily"), _feed("_five_at")
     _daily_errors, _five_errors, error = _feed("_daily_errors"), _feed("_five_errors"), _feed("error")
 
-    def __init__(self, feed: Engine, store: Store):
+    def __init__(self, feed: Engine, store: Store, get=feeds._get):
         self.feed, self.store = feed, store
         self.provider, self._lock = feed.provider, feed._lock
         self._replays: dict[tuple, dict] = {}
@@ -47,6 +63,9 @@ class IntradayEngine(Engine):
         self._spreads: dict[int, dict] = {}                    # signal id: the latest buy-sell gap check
         self._results_tried: tuple = (None, 0.0)               # (day, clock) of the last request
         self._results: dict[str, dict] = self._load_results()  # {symbol: {"checked": date, "dates": [date]}}
+        self._companies = {**midcap150.STOCKS, **{s: name for s, (name, _) in nifty100.STOCKS.items()}}
+        self._get, self._reading = get, threading.Lock()       # one reading of the news at a time
+        self._news: dict[str, dict] = {}                       # {symbol: {"at", "filings", "news", "problems"}}
         feed.intraday = self
 
     def refresh(self) -> bool:
@@ -55,7 +74,208 @@ class IntradayEngine(Engine):
     def set_watchlist(self, items) -> list[str]:
         return self.feed.set_watchlist(items)
 
+    # ================================================================ stocks checked by name
+    def _checked(self, today: dt.date) -> dict[str, dict]:
+        """{symbol: {"name", "at", "until"}}, each followed until the session it was checked for is over."""
+        saved = json.loads(self.store.meta("checked") or "{}")
+        return {s: c for s, c in saved.items() if c["until"] >= today.isoformat()}
+
+    def _symbols(self) -> list[str]:
+        own = super()._symbols()
+        return own + [s for s in self._checked(self.provider.now().date()) if s not in own]
+
+    def also_needed(self) -> list[str]:
+        """Besides the swing list: what is followed here, and the market itself once a stock was checked."""
+        found = self._checked(self.provider.now().date())
+        return [*self.store.tracked_symbols(), *(s for s in found if s not in self.store.tracked_symbols()),
+                *(s for s in (INDEX, VIX) if found and s in self._daily)]
+
+    def _find(self, text: str) -> dict[str, str]:
+        """{symbol: company}: one when the name is clear, more when I have to choose."""
+        text = " ".join(str(text or "").split())[:60]
+        if not text:
+            raise UserError("Type a stock name or its NSE symbol")
+        names = dict(self._companies)
+        try:
+            symbol, exchange = sym.parse(text.replace(" ", ""))
+        except sym.SymbolError:
+            symbol, exchange = None, "NSE"
+        if exchange != "NSE":
+            raise UserError("Only NSE stocks can be checked")
+        names.update({s: c["name"] for s, c in self._checked(self.provider.now().date()).items()})
+        if symbol in names:
+            return {symbol: names[symbol]}
+        followed = {symbol: symbol} if symbol in self._symbols() else {}     # good enough when no name can be found
+        known = feeds.name_patterns(nifty100.STOCKS)
+        found = {s: n for s, n in names.items()
+                 if text.lower() in n.lower() or (s in known and re.search(known[s].pattern, text, re.I))}
+        try:
+            found = {**{s: re.sub(r"\s+(limited|ltd\.?)$", "", n, flags=re.I)
+                        for s, n in self.provider.find(text).items()}, **found}
+        except ProviderError as e:
+            if not found and not followed:
+                raise UserError(f"Could not look up this name. {e}") from e
+        if symbol in found or followed:
+            return {symbol: found.get(symbol, symbol)}
+        if not found:
+            raise UserError(f"No NSE stock found for “{text}”. Try its symbol, as Groww shows it")
+        close = {s: n for s, n in found.items() if n.lower().startswith(text.lower())}
+        return close if len(close) == 1 else dict(list(found.items())[:MAX_CHOICES])
+
+    def check(self, text: str) -> dict:
+        """Follow one stock for this session: {"symbol"}, or {"choices"} when several companies fit the name."""
+        found = self._find(text)
+        if len(found) > 1:
+            return {"choices": [{"symbol": s, "name": n} for s, n in found.items()]}
+        (symbol, name), = found.items()
+        now = self.provider.now()
+        if symbol not in self._checked(now.date()) and len(self._checked(now.date())) >= MAX_CHECKED:
+            raise UserError(f"You are following {MAX_CHECKED} checked stocks. Remove one first")
+        self._first_daily(symbol, now)
+        with self._lock:
+            mine = self._checked(now.date())
+            first = mine.get(symbol, {"at": now.isoformat()})["at"]
+            mine[symbol] = {"name": name, "at": first, "until": self._session(now).isoformat()}
+            self.store.set_meta("checked", json.dumps(mine))
+            self._results_tried = (None, 0.0)
+        self._read_news(now)                                   # before prices: a serious filing stops a signal
+        self.feed.fetch_soon()
+        self.refresh()
+        return {"symbol": symbol}
+
+    def uncheck(self, symbol: str) -> None:
+        with self._lock:
+            mine = self._checked(self.provider.now().date())
+            mine.pop(symbol, None)
+            self.store.set_meta("checked", json.dumps(mine))
+            self._news.pop(symbol, None)
+
+    def _missed(self, symbol: str, entry: dt.datetime) -> bool:
+        """Whether a signal was over before I asked about the stock. It is not one of the app's signals: people look
+        up stocks that have already moved, so counting those would flatter the app's record."""
+        mine = self._checked(entry.date()).get(symbol)
+        return bool(mine) and symbol not in super()._symbols() and \
+            dt.datetime.fromisoformat(mine["at"]) - entry > BUY_WITHIN
+
+    def _first_daily(self, symbol: str, now: dt.datetime) -> None:
+        """Daily prices before anything is saved, so a name without prices never joins the batch that all stocks share."""
+        with self.feed._fetching:
+            need = [s for s in (symbol, INDEX, VIX) if s not in self._daily]
+            if not need:
+                return
+            try:
+                bars, _ = self.provider.daily(need)
+            except ProviderError as e:
+                raise UserError(f"No prices for {symbol} right now. {e}") from e
+            if symbol in need and symbol not in bars:
+                raise UserError(f"Yahoo has no prices for {symbol}")
+            self.feed._keep_daily(bars, now)
+
+    def _news_due(self, stocks: dict, now: dt.datetime) -> bool:
+        return any(s not in self._news or now - self._news[s]["at"] >= NEWS_EVERY for s in stocks)
+
+    def _read_news(self, now: dt.datetime) -> None:
+        """Filings and headlines of the checked stocks, twice an hour. Never in the price loop itself, because a
+        newspaper can take many seconds to answer."""
+        with self._reading:
+            stocks = {s: (c["name"], "") for s, c in self._checked(now.date()).items()}
+            if not self._news_due(stocks, now):
+                return
+            with ThreadPoolExecutor(2) as pool:
+                filed, papers = pool.submit(feeds.filings, stocks, self._get), pool.submit(feeds.headlines, stocks, self._get)
+                news, problems = papers.result()
+                try:
+                    filings, known = filed.result(), True
+                except feeds.FeedError as e:
+                    filings, known = {}, False
+                    problems = [str(e), *problems]
+            with self._lock:
+                for s in stocks:
+                    old = self._news.get(s, {"filings": [], "news": [], "known": False})
+                    self._news[s] = {"at": now, "known": known or old["known"], "problems": problems,
+                                     "filings": self._merged(old["filings"], filings.get(s, [])),
+                                     "news": self._merged(old["news"], news.get(s, []))}
+
+    @staticmethod
+    def _merged(*lists: list[dict]) -> list[dict]:
+        by_link = {(i["link"], i["title"]): i for items in lists for i in items}
+        return sorted(by_link.values(), key=lambda i: i["time"], reverse=True)
+
+    def _filed(self, symbol: str, day: dt.date) -> list[dict]:
+        """Filings since the last session: read here, and by the Short term tab when it covers the stock."""
+        desk = self.feed.short.desk.filings.get(symbol, []) if self.feed.short else []
+        return [f for f in self._merged(self._news[symbol]["filings"], desk)
+                if f["time"].date() >= previous_trading_day(day)]
+
+    def analysis(self, symbol: str) -> dict:
+        """When to buy and sell one checked stock, and everything known about it today."""
+        now = self.provider.now()
+        if symbol not in self._checked(now.date()):
+            raise UserError("Check this stock first")
+        if symbol not in self._news:                           # the app was started again
+            self._read_news(now)
+        with self._lock:
+            found = self._checked(now.date()).get(symbol)
+            if not found or symbol not in self._news:          # removed in the meantime
+                raise UserError("Check this stock first")
+            row, day, known = self._row(symbol, now, load_config()), self._session(now), self._news[symbol]
+            daily = self._daily_before(symbol, day)
+            done = self._completed(symbol, day) if day == now.date() else []
+            vix = self._latest(VIX)
+            title = TITLES.get(row["action"]) or ("You own it. Keep holding" if row["trade_id"] else "Do not buy now")
+            return {
+                "symbol": symbol, "name": found["name"], "day": day, "action": row["action"], "title": title,
+                "reason": row["reason"], "buy": self._when_to_buy(row), "exits": self._when_to_sell(row),
+                "checks": row["checks"], "prices": factors.prices(done, daily),
+                "factors": factors.everything(done, self._five.get(symbol, []), daily, self._completed(INDEX, day),
+                                              self._daily_before(INDEX, day), self._daily_before(VIX, day),
+                                              vix["close"] if vix and vix["t"].date() == now.date() else None),
+                "news": [n for n in self._merged(known["news"], self._filed(symbol, day))
+                         if now - n["time"] <= NEWS_KEPT][:8], "problems": known["problems"],
+                "tested": factors.TESTED}
+
+    def _when_to_buy(self, row: dict) -> str | None:
+        if row["card"]:
+            until = row["entry_time"] + BUY_WITHIN
+            return (f"Buy {row['qty']} shares now, at {inr(row['card']['max_price'])} or less. This signal ends at "
+                    f"{_hm(until)}. After that, or above that price, leave it.")
+        if row["estimate"]:
+            return (f"Decide at 10:15, not before, and only if the app then shows BUY SIGNAL. At 10:15 the price must be "
+                    f"above {inr(row['level'])} (its highest price of 20 days) and near the morning's high, on at least "
+                    f"{ir.VOLUME_TIMES:.0f} times the usual volume. You then have 10 minutes. Otherwise there is no trade "
+                    "in it that day. Most days end that way.")
+        return None
+
+    def _when_to_sell(self, row: dict) -> list[dict]:
+        """Whichever comes first. Before a signal these are estimates, from a purchase at the buy level."""
+        if not row["stop"] or not row["qty"] or not row["max_loss"] or row["action"] in (EXIT, NO_TRADE):
+            return []
+        paid, qty, order = row["entry"] or row["level"], row["qty"], row["stop_order"]
+        even = rules.r2(breakeven_sell("intraday", paid, qty))
+        win = [{"name": "Target", "price": row["target"], "text":
+                f"Sell here for about {inr(row['target_profit']['total'])} profit after charges"}] if row["target"] else []
+        return [*win,
+                {"name": "Stop-loss", "price": row["stop"], "text":
+                 f"Sell here and lose about {inr(row['max_loss']['total'])} with charges. Place this order right after "
+                 f"you buy: trigger {inr(order['trigger'])}, limit {inr(order['limit'])}"},
+                {"name": "15:05", "price": None, "text": "Sell at the market price if neither was reached"},
+                {"name": "Break-even", "price": even, "text":
+                 f"Charges are about {inr(rules.result(paid, even, qty, row['stop'], dt.date.min, dt.date.min)['charges'])}, "
+                 "so a sale below this price loses money"}]
+
     # ================================================================ candles
+    def _daily_before(self, symbol: str, day: dt.date) -> list[dict] | None:
+        """Yahoo can leave out the last session's daily candle for many stocks (29 of the NIFTY 100 on 31 Dec 2026).
+        That session's 5-minute candles, when complete, then stand in for it."""
+        rows = super()._daily_before(symbol, day)
+        need = previous_trading_day(day)
+        old = [b for b in self._daily.get(symbol, []) if b["date"] < need]
+        if rows or not old or old[-1]["date"] < previous_trading_day(need):
+            return rows
+        bars = [c for c in self._five.get(symbol, []) if c["t"].date() == need]
+        whole = bars and bars[0]["t"].time() == MARKET_OPEN and bars[-1]["t"].time() >= LAST_CANDLE
+        return [*old, rules.day_from_five(bars)] if whole else None
+
     def _latest(self, symbol: str) -> dict | None:
         ones, fives = self._minute.get(symbol), self._five.get(symbol)
         if ones and (not fives or ones[-1]["t"] >= fives[-1]["t"]):
@@ -85,7 +305,11 @@ class IntradayEngine(Engine):
 
     def before_signals(self, now: dt.datetime) -> None:
         """Results dates, once a day. A failure is not fatal: the check then says "not known"."""
-        today = now.date()
+        today, mine = now.date(), self._checked(now.date())
+        with self._lock:
+            self._news = {s: n for s, n in self._news.items() if s in mine}
+        if self._news_due(mine, now) and not self._reading.locked():
+            threading.Thread(target=self._read_news, args=(now,), daemon=True).start()
         due = [s for s in self._symbols() if s not in self._results or self._results[s]["checked"] != today]
         day, clock = self._results_tried
         if not due or (day == today and self.feed._clock() - clock < RESULTS_RETRY):
@@ -124,8 +348,19 @@ class IntradayEngine(Engine):
 
     def _checks(self, symbol: str, day: dt.date, config: dict) -> list[dict]:
         first = next((c for c in self._five.get(symbol, []) if c["t"].date() == day), None)
-        return checks.for_day(day, self._daily_before(symbol, day), first and first["open"],
-                              self._dates(symbol, day), config)
+        out = [self._size(symbol), *checks.for_day(day, self._daily_before(symbol, day), first and first["open"],
+                                                   self._dates(symbol, day), config)]
+        if symbol in self._news:
+            out.append(checks.filing(next((f for f in self._filed(symbol, day) if f["serious"]), None),
+                                     self._news[symbol]["known"]))
+        return out
+
+    def _size(self, symbol: str) -> dict:
+        return checks.size(symbol in self._companies)
+
+    def _scan(self, symbol: str, day: dt.date) -> dict:
+        volumes = ir.hour_volumes(self._five.get(symbol, []))
+        return ir.scan(self._completed(symbol, day), ir.usual_volume(volumes, day), self._daily_before(symbol, day))
 
     def _today(self, now: dt.datetime, config: dict) -> dict:
         """My intraday trades today against the daily limits. Open ones count at the latest price."""
@@ -147,11 +382,12 @@ class IntradayEngine(Engine):
         today = now.date()
         if not is_trading_day(today) or self.store.open_signal(symbol):
             return
-        found = ir.scan(self._completed(symbol, today), config)
-        if not found["entry"] or checks.failed(self._checks(symbol, today, config)):
+        found = self._scan(symbol, today)
+        if not found["entry"] or self._missed(symbol, found["entry"]["t"]) \
+                or checks.failed(self._checks(symbol, today, config)):
             return
-        box, hit = found["range"], found["entry"]
-        p = ir.levels(hit["price"], box["middle"])
+        hit = found["entry"]
+        p = ir.levels(hit["price"], found["move"])
         qty = rules.quantity(p["entry"], p["stop"], config)
         if qty == 0:
             return
@@ -159,7 +395,7 @@ class IntradayEngine(Engine):
         ref = daily[-1] if daily else {"date": today, "close": p["entry"]}
         new = self.store.add_signal({           # ignored when this stock already had its signal today
             "symbol": symbol, "entry_date": today, "entry_time": hit["t"], "detected_at": now,
-            "level": found["level"], "atr": rules.r2(box["high"] - box["low"]), **p, "qty": qty, "exit_by": today,
+            "level": found["level"], "atr": found["move"], **p, "qty": qty, "exit_by": today,
             "exit_by_confirmed": 1, "ref_date": ref["date"], "ref_close": ref["close"]})
         if new:
             self._follow_signal(self.store.signal(new), now)
@@ -212,7 +448,7 @@ class IntradayEngine(Engine):
 
     # ================================================================ freshness
     def _too_late(self, sig: dict, now: dt.datetime) -> str | None:
-        return "More than 5 minutes since the breakout" if now - sig["entry_time"] > BUY_WITHIN else None
+        return "More than 10 minutes since the decision at 10:15" if now - sig["entry_time"] > BUY_WITHIN else None
 
     def _buy_block(self, sig: dict, now: dt.datetime) -> str | None:
         block = super()._buy_block(sig, now) or self._today(now, load_config())["stop"]
@@ -254,44 +490,41 @@ class IntradayEngine(Engine):
                                                       f"{inr(o['trigger'])}, limit {inr(o['limit'])}."}
 
     def _waiting_row(self, symbol: str, price: dict | None, now: dt.datetime, config: dict) -> dict:
-        today, clock = now.date(), now.time()
-        day = self._session(now)
-        if day != today:
-            bad = checks.failed([checks.event_day(day), checks.results_day(self._dates(symbol, day), day)])
-            if bad:
-                why = f"{bad['name']}: {bad['text']}. No intraday trade in it on {_day(day)}"
-                return {"action": NO_TRADE, "reason": why}
-            return {"action": WAIT, "reason": f"Market closed. The next buy level is set at 09:30 on {_day(day)}"}
-        if bad := checks.failed(self._checks(symbol, day, config)):
-            return {"action": NO_TRADE, "reason": f"{bad['name']}: {bad['text']}. No intraday trade in it today"}
-        if clock < ir.RANGE_END:
-            return {"action": WAIT, "reason": "The buy level is set at 09:30, from the first 15 minutes"}
-        done = self._completed(symbol, today)
-        found = ir.scan(done, config)
-        box = found["range"]
+        today, day = now.date(), self._session(now)
+        shown = self._checks(symbol, day, config) if day == today else \
+            [self._size(symbol), checks.event_day(day), checks.results_day(self._dates(symbol, day), day)]
+        if bad := checks.failed(shown):
+            when = "today" if day == today else f"on {_day(day)}"
+            return {"action": NO_TRADE, "reason": f"{bad['name']}: {bad['text']}. No intraday trade in it {when}"}
+        found = self._scan(symbol, day) if day == today else ir.scan([], None, self._daily_before(symbol, day))
         out = {"level": found["level"]}
-        if not price or price["as_of"].date() < today:
-            return {**out, "action": STALE, "reason": "No price from today yet"}
-        if price["stale"]:
-            return {**out, "action": STALE, "reason": self._old_price().capitalize()}
-        if not box:
-            return {**out, "action": STALE, "reason": "Prices for 09:15 to 09:30 are missing, so there is no buy level"}
         if found["level"] is None:
-            return {**out, "action": NO_TRADE, "reason": NO_BREAKOUT}
-        p = ir.levels(found["entry"]["price"] if found["entry"] else found["level"], box["middle"])
+            return {**out, "action": STALE, "reason": self._daily_problem(symbol, day)}
+        if found["problem"]:                                   # final for the day, however old the price is now
+            return {**out, "action": NO_TRADE, "reason": f"At 10:15 {found['problem']}. No intraday trade in it today"}
+        if day == today and now.time() >= MARKET_OPEN and (not price or price["as_of"].date() < today):
+            return {**out, "action": STALE, "reason": "No price from today yet"}
+        if day == today and price and price["stale"]:
+            return {**out, "action": STALE, "reason": self._old_price().capitalize()}
+        if found["entry"] and self._missed(symbol, found["entry"]["t"]):
+            return {**out, "action": MISSED, "entry_time": found["entry"]["t"], "reason":
+                    f"It passed every test at 10:15, at {inr(found['entry']['price'])}, before you checked it. "
+                    "A stock gets one intraday trade a day, so do not chase it"}
+        p = ir.levels(found["entry"]["price"] if found["entry"] else found["level"], found["move"])
         qty = rules.quantity(p["entry"], p["stop"], config)
         if qty == 0:
             return {**out, "action": NO_TRADE, "reason": TOO_EXPENSIVE}
-        if clock >= ir.ENTRY_END:
-            return {**out, "action": NO_TRADE, "reason": "No valid breakout by 14:30, so no intraday trade today"}
-        level = inr(found["level"])
-        tried = f" The last try did not count: {found['problem']}." if found["problem"] else ""
-        if done[-1]["close"] > found["level"]:
-            reason = f"Above {level} without a valid breakout.{tried} It must close back below, then above again"
-        else:
-            reason = f"Buy only after a 5-minute candle closes above {level}.{tried}"
-        return {**out, "action": WAIT, "stop": p["stop"], "target": p["target"], "qty": qty, "exit_by": today,
-                "max_loss": self._max_loss(p["entry"], p["stop"], qty), "estimate": True, "reason": reason}
+        if day == today and now.time() >= HOUR_LATE and not found["hour"]:
+            return {**out, "action": STALE, "reason": "Prices for 09:15 to 10:15 are incomplete, so it cannot be judged today"}
+        when = "at 10:15" if day == today else f"at 10:15 on {_day(day)}"
+        away = (found["level"] / price["value"] - 1) * 100 if price else 0
+        far = f", which is {away:.1f}% higher than now" if away > 0 else ""
+        usual = found["move"] / price["value"] * 100 if price else 0
+        rare = f". A trade is unlikely: it usually moves {usual:.1f}% in a whole day" if away > usual else ""
+        return {**out, "action": WAIT, "stop": p["stop"], "target": p["target"], "qty": qty, "exit_by": day,
+                "max_loss": self._max_loss(p["entry"], p["stop"], qty), "estimate": True, "reason":
+                f"The decision comes {when}. Buy only if the price is then above {inr(found['level'])}{far}, on at least "
+                f"{ir.VOLUME_TIMES:.0f} times the usual volume{rare}"}
 
     def _past(self, symbol: str, config: dict) -> dict:
         """The app's own closed intraday signals, and a replay of the rules on about 55 days of candles."""
@@ -314,7 +547,9 @@ class IntradayEngine(Engine):
         return self._replays[key]
 
     def view(self, now: dt.datetime) -> dict:
-        return {"enabled": True, "reason": None, "rows": [], "replay": None, "today": None, "event": None,
+        mine = [{"symbol": s, "name": c["name"]} for s, c in self._checked(now.date()).items()]
+        return {"enabled": True, "reason": None, "checked": mine, "rows": [], "replay": None, "today": None, "event": None,
+                "tested": factors.TESTED,
                 "alerts": self.store.alerts(), "trades": self._my_trades(now), "record": self._signal_record()}
 
     def signals_view(self, now: dt.datetime, config: dict) -> dict:

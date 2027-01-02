@@ -6,7 +6,7 @@ import pytest
 
 from app.server import make_server
 from tests.app_helpers import DayRig, Rig, ShortRig, at, candle
-from tests.test_app_intraday import MORNING, NEXT
+from tests.test_app_intraday import SIGNAL
 
 
 @pytest.fixture
@@ -19,8 +19,8 @@ def site():
 @pytest.fixture
 def day_site():
     rig = DayRig()
-    rig.provider.five["TCS"] = [*MORNING, NEXT]
-    yield from _serve(rig.to(at("09:40")))
+    rig.provider.five["TCS"] = SIGNAL
+    yield from _serve(rig.to(at("10:15")))
 
 
 @pytest.fixture
@@ -68,13 +68,13 @@ def test_intraday_buttons_use_their_own_book(day_site):
     row = day_site("GET", "/api/state")[1]["intraday"]["rows"][0]
     assert row["action"] == "BUY SIGNAL" and row["exit_by"] == "2026-12-10"
     buy = {"mode": "intraday", "symbol": "TCS", "signal_id": row["signal_id"], "price": 1006.5, "qty": 7,
-           "time": "2026-12-10T09:40", "save": True}
-    assert day_site("POST", "/api/bought", buy)[1]["result"]["target"] == 1019.5
+           "time": "2026-12-10T10:15", "save": True}
+    assert day_site("POST", "/api/bought", buy)[1]["result"]["target"] == 1027.5
     state = day_site("GET", "/api/state")[1]
     assert len(state["intraday"]["trades"]["open"]) == 1 and state["trades"]["open"] == []
     assert day_site("POST", "/api/stop-placed", {"trade_id": 1})[0] == 400
     assert day_site("POST", "/api/stop-placed", {"mode": "intraday", "trade_id": 1})[0] == 200
-    sale = {"trade_id": 1, "price": 1010, "time": "2026-12-10T09:40"}
+    sale = {"trade_id": 1, "price": 1010, "time": "2026-12-10T10:15"}
     assert day_site("POST", "/api/sold", sale)[0] == 400                      # swing has no such trade
     assert day_site("POST", "/api/sold", {**sale, "mode": "intraday"})[0] == 200
     assert day_site("GET", "/api/chart?symbol=TCS&mode=intraday")[1]["five_minute"]
@@ -132,3 +132,18 @@ def test_bad_input_gets_a_plain_reason(site, change):
     buy = {"symbol": "TCS", "signal_id": 1, "price": 1006, "qty": 7, "time": "2026-12-10T10:09", **change}
     code, out = site("POST", "/api/bought", buy)
     assert code == 400 and out["error"] and "Traceback" not in out["error"]
+
+
+def test_checking_a_stock_by_name(day_site):
+    code, page = day_site("GET", "/")
+    assert 'id="i-check"' in page and 'id="i-analysis"' in page
+    ask = lambda **body: day_site("POST", "/api/check", body)
+    assert ask(mode="intraday", name="tata motors")[1]["result"]["choices"][0].keys() == {"symbol", "name"}
+    assert ask(mode="intraday", name="TCS")[1]["result"] == {"symbol": "TCS"}
+    code, found = day_site("GET", "/api/analysis?symbol=TCS")
+    assert code == 200 and found["title"] == "Buy now" and found["factors"] and found["tested"]["trades"] == 155
+    assert day_site("GET", "/api/state")[1]["intraday"]["checked"] == [{"symbol": "TCS", "name": "Tata Consultancy Services"}]
+    assert ask(name="TCS")[0] == 400 and ask(mode="intraday", name=None)[0] == 400
+    assert day_site("GET", "/api/analysis?symbol=INFY")[0] == 400
+    assert day_site("POST", "/api/uncheck", {"mode": "intraday", "symbol": "TCS"})[0] == 200
+    assert day_site("GET", "/api/analysis?symbol=TCS")[0] == 400

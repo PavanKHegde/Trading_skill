@@ -89,6 +89,11 @@ def _news(name: str) -> list[dict]:
     return yfinance.Search(name, news_count=12, max_results=1).news
 
 
+def _find(text: str) -> list[dict]:
+    import yfinance
+    return yfinance.Search(text, max_results=12, news_count=0).quotes
+
+
 def _known(value) -> float | None:
     """Yahoo marks missing figures as None, NaN, infinity or text."""
     try:
@@ -136,8 +141,8 @@ class YahooProvider(Provider):
     label = "Yahoo Finance (unofficial, can be delayed)"
     intraday_off = None                    # checked live 31 Dec 2026: 1-minute prices were seconds old
 
-    def __init__(self, download=None, ticker=_ticker, news=_news):
-        self._download_fn, self._ticker, self._news = download, ticker, news
+    def __init__(self, download=None, ticker=_ticker, news=_news, find=_find):
+        self._download_fn, self._ticker, self._news, self._find = download, ticker, news, find
         self._lock = threading.Lock()          # the log catcher and yfinance's cache are not shared
 
     def now(self) -> dt.datetime:
@@ -203,8 +208,12 @@ class YahooProvider(Provider):
         return {s: _candles(rs, 1) for s, rs in rows.items()}, errors
 
     def _about(self, symbol: str, read):
+        return self._safely(lambda: read(self._ticker(symbol)))
+
+    @staticmethod
+    def _safely(work):
         try:
-            return read(self._ticker(symbol))
+            return work()
         except ProviderError:
             raise
         except Exception as e:  # noqa: BLE001 - any failure becomes a message on screen
@@ -284,6 +293,17 @@ class YahooProvider(Provider):
                 out.append({"title": str(n.get("title", "")), "link": str(n.get("link", "")),
                             "source": str(n.get("publisher", "Yahoo")),
                             "time": dt.datetime.fromtimestamp(n["providerPublishTime"], IST)})
+        return out
+
+    def find(self, text):
+        out = {}
+        for q in self._safely(lambda: self._find(text)) or []:
+            ticker, name = str(q.get("symbol") or ""), q.get("longname") or q.get("shortname")
+            if ticker.endswith(".NS") and q.get("quoteType") == "EQUITY" and name:
+                try:
+                    out[sym.parse(ticker)[0]] = str(name)
+                except sym.SymbolError:
+                    continue
         return out
 
     def quote(self, symbol):
